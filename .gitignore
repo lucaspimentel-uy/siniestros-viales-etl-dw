@@ -1,3 +1,9 @@
+# Archivos internos del asistente / gestión del proyecto
+.claude/
+CLAUDE.md
+handoff.md
+PLAN_CLAUDE_CODE_EC3*
+
 # Secretos — NUNCA subir al repositorio
 .env
 config/.env
