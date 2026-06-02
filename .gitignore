@@ -1,0 +1,25 @@
+# Secretos — NUNCA subir al repositorio
+.env
+config/.env
+config/keyfile
+
+# Datos crudos (pueden ser pesados)
+data/raw/
+
+# Logs
+logs/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+
+# Docker
+*.log
+
+# Backups y dumps
+backups/
+*.dump
+*.gz
+*.archive

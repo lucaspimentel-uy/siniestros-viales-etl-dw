@@ -1,0 +1,5 @@
+﻿source: mongodb2:27017
+{
+  syncedTo: 'Tue Jun 02 2026 01:37:12 GMT+0000 (Coordinated Universal Time)',
+  replLag: '0 secs (0 hrs) behind the primary '
+}

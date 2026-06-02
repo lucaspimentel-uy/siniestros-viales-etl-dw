@@ -1,0 +1,266 @@
+# ============================================================
+# ECOSISTEMA DE DATOS HÍBRIDO — SINIESTROS VIALES
+# Uruguay · Brasil · España  |  UTEC ITR Norte 2026
+# ============================================================
+# Levantar todo:
+#   docker compose up -d postgres mongodb mongodb2 mongodb3
+#   (esperar healthy ~30s)
+#   docker compose up -d mongo-setup
+#   docker compose up -d postgres_standby
+#   docker compose run --rm etl python main.py
+#   docker compose up -d dashboard
+#
+# Bajar (conserva datos):   docker compose down
+# Reset total:              docker compose down -v
+# ============================================================
+
+services:
+
+  # ----------------------------------------------------------
+  # POSTGRESQL PRIMARY — Data Warehouse relacional
+  # Replicación WAL streaming → postgres_standby
+  # ----------------------------------------------------------
+  postgres:
+    image: postgres:15-alpine
+    container_name: siniestros_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD}
+    ports:
+      # SEGURIDAD: solo localhost, no expuesto en red externa
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./sql/02_roles.sql:/docker-entrypoint-initdb.d/02_roles.sql:ro
+      - ./config/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    command: >
+      postgres
+      -c config_file=/etc/postgresql/postgresql.conf
+      -c hba_file=/etc/postgresql/pg_hba.conf
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - siniestros_net
+
+  # ----------------------------------------------------------
+  # POSTGRESQL STANDBY — Hot standby (solo lectura)
+  # Se clona del primary via pg_basebackup en el primer arranque.
+  # Failover manual: cambiar PG_HOST en .env a postgres_standby.
+  # ----------------------------------------------------------
+  postgres_standby:
+    image: postgres:15-alpine
+    container_name: siniestros_postgres_standby
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD}
+      PGDATA: /var/lib/postgresql/data
+      PRIMARY_HOST: postgres
+    ports:
+      # Puerto alternativo para acceso de lectura o emergencia
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_standby_data:/var/lib/postgresql/data
+      - ./config/init-standby.sh:/init-standby.sh:ro
+    entrypoint: ["/bin/bash", "/init-standby.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+    networks:
+      - siniestros_net
+
+  # ----------------------------------------------------------
+  # MONGODB PRIMARY — Replica Set siniestros-rs (nodo 0)
+  # ----------------------------------------------------------
+  mongodb:
+    image: mongo:6.0
+    container_name: siniestros_mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
+      MONGO_INITDB_DATABASE: ${MONGO_DB}
+    ports:
+      # SEGURIDAD: solo localhost
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - ./mongo/init_mongo.js:/docker-entrypoint-initdb.d/01_init_mongo.js:ro
+      - ./mongo/02_usuarios.js:/docker-entrypoint-initdb.d/02_usuarios.js:ro
+      - ./config/mongod.conf:/etc/mongod/mongod.conf:ro
+      - ./config/keyfile:/etc/mongod/keyfile:ro
+      - ./config/mongo-entrypoint.sh:/mongo-entrypoint.sh:ro
+    entrypoint: ["/bin/bash", "/mongo-entrypoint.sh"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - siniestros_net
+
+  # ----------------------------------------------------------
+  # MONGODB SECONDARY — Replica Set siniestros-rs (nodo 1)
+  # ----------------------------------------------------------
+  mongodb2:
+    image: mongo:6.0
+    container_name: siniestros_mongodb2
+    restart: unless-stopped
+    volumes:
+      - mongo2_data:/data/db
+      - ./config/mongod.conf:/etc/mongod/mongod.conf:ro
+      - ./config/keyfile:/etc/mongod/keyfile:ro
+      - ./config/mongo-entrypoint.sh:/mongo-entrypoint.sh:ro
+    entrypoint: ["/bin/bash", "/mongo-entrypoint.sh"]
+    networks:
+      - siniestros_net
+
+  # ----------------------------------------------------------
+  # MONGODB ARBITER — Replica Set siniestros-rs (nodo 2)
+  # Solo participa en votaciones, no almacena datos.
+  # ----------------------------------------------------------
+  mongodb3:
+    image: mongo:6.0
+    container_name: siniestros_mongodb3
+    restart: unless-stopped
+    volumes:
+      - mongo3_data:/data/db
+      - ./config/mongod.conf:/etc/mongod/mongod.conf:ro
+      - ./config/keyfile:/etc/mongod/keyfile:ro
+      - ./config/mongo-entrypoint.sh:/mongo-entrypoint.sh:ro
+    entrypoint: ["/bin/bash", "/mongo-entrypoint.sh"]
+    networks:
+      - siniestros_net
+
+  # ----------------------------------------------------------
+  # MONGO-SETUP — Inicialización one-shot del Replica Set
+  # Corre rs.initiate() + crea colecciones + índices + usuarios.
+  # Se ejecuta UNA vez después de que los 3 nodos están up.
+  # ----------------------------------------------------------
+  mongo-setup:
+    image: mongo:6.0
+    container_name: siniestros_mongo_setup
+    restart: "no"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      mongodb2:
+        condition: service_started
+      mongodb3:
+        condition: service_started
+    environment:
+      MONGO_USER: ${MONGO_USER}
+      MONGO_PASSWORD: ${MONGO_PASSWORD}
+      MONGO_DB: ${MONGO_DB}
+      MONGO_ETL_USER: ${MONGO_ETL_USER}
+      MONGO_ETL_PASSWORD: ${MONGO_ETL_PASSWORD}
+      MONGO_DASHBOARD_USER: ${MONGO_DASHBOARD_USER}
+      MONGO_DASHBOARD_PASSWORD: ${MONGO_DASHBOARD_PASSWORD}
+    volumes:
+      - ./config/mongo-rs-init.js:/scripts/mongo-rs-init.js:ro
+    command: >
+      mongosh
+      --host mongodb:27017
+      --username ${MONGO_USER}
+      --password ${MONGO_PASSWORD}
+      --authenticationDatabase admin
+      /scripts/mongo-rs-init.js
+    networks:
+      - siniestros_net
+
+  # ----------------------------------------------------------
+  # ETL — Pipeline Python modular (Extract → Transform → Load)
+  # ----------------------------------------------------------
+  etl:
+    build:
+      context: ./etl
+      dockerfile: Dockerfile
+    container_name: siniestros_etl
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    environment:
+      PG_HOST: postgres
+      PG_PORT: 5432
+      PG_DB: ${POSTGRES_DB}
+      PG_USER: ${PG_ETL_USER}
+      PG_PASSWORD: ${PG_ETL_PASSWORD}
+      # Replica Set: incluir los 3 nodos + replicaSet en URI
+      MONGO_URI: "mongodb://${MONGO_ETL_USER}:${MONGO_ETL_PASSWORD}@mongodb:27017,mongodb2:27017,mongodb3:27017/?authSource=${MONGO_DB}&replicaSet=siniestros-rs"
+      MONGO_DB: ${MONGO_DB}
+      RAW_PATH: /app/data/raw
+      LOG_PATH: /app/logs
+      OPENMETEO_BASE_URL: ${OPENMETEO_BASE_URL}
+      ETL_MODE: ${ETL_MODE:-full}
+      ETL_MAX_ROWS: "100000"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./tests:/app/tests
+    networks:
+      - siniestros_net
+
+  # ----------------------------------------------------------
+  # STREAMLIT — Dashboard analítico
+  # ----------------------------------------------------------
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    container_name: siniestros_dashboard
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    environment:
+      PG_HOST: postgres
+      PG_PORT: 5432
+      PG_DB: ${POSTGRES_DB}
+      PG_USER: ${PG_DASHBOARD_USER}
+      PG_PASSWORD: ${PG_DASHBOARD_PASSWORD}
+      # Replica Set: incluir los 3 nodos
+      MONGO_URI: "mongodb://${MONGO_DASHBOARD_USER}:${MONGO_DASHBOARD_PASSWORD}@mongodb:27017,mongodb2:27017,mongodb3:27017/?authSource=${MONGO_DB}&replicaSet=siniestros-rs"
+      MONGO_DB: ${MONGO_DB}
+    ports:
+      - "8501:8501"
+    networks:
+      - siniestros_net
+
+# ----------------------------------------------------------
+# VOLÚMENES persistentes
+# ----------------------------------------------------------
+volumes:
+  postgres_data:
+  postgres_standby_data:
+  mongo_data:
+  mongo2_data:
+  mongo3_data:
+
+# ----------------------------------------------------------
+# RED interna entre servicios (aislamiento de red)
+# ----------------------------------------------------------
+networks:
+  siniestros_net:
+    driver: bridge

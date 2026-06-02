@@ -1,0 +1,8 @@
+﻿docker : ERROR:  cannot execute INSERT in a read-only transaction
+At line:1 char:2
++  docker exec siniestros_postgres_standby psql `
++  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (ERROR:  cannot ...nly transaction:String) [], RemoteExcep 
+   tion
+    + FullyQualifiedErrorId : NativeCommandError
+ 

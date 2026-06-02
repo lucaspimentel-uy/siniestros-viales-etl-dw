@@ -1,0 +1,14 @@
+﻿[
+  {
+    "name": "mongodb:27017",
+    "stateStr": "(not reachable/healthy)"
+  },
+  {
+    "name": "mongodb2:27017",
+    "stateStr": "PRIMARY"
+  },
+  {
+    "name": "mongodb3:27017",
+    "stateStr": "ARBITER"
+  }
+]

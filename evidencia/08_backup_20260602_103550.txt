@@ -1,0 +1,20 @@
+﻿=== BACKUP — Siniestros Viales LIDIA ===
+Timestamp  : 20260602_103550
+Generado   : 2026-06-02 10:48:24
+
+--- PostgreSQL ---
+Archivo    : backups\20260602_103550\postgres\siniestros_db_20260602_103550.dump
+Tamaño     : 0.68 MB
+Registros  : 33226  filas en proyecto.accidentes
+Comando    : pg_dump -U siniestros_user -d siniestros_db -Fc
+
+--- MongoDB ---
+Archivo    : backups\20260602_103550\mongo\siniestros_nosql_20260602_103550.archive
+Tamaño     : 7.68 MB
+Documentos : 33226 en siniestros_nosql.accidentes
+Comando    : mongodump --db siniestros_nosql --archive (formato binario)
+
+--- Verificación de integridad ---
+pg_dump exit code  : 0
+mongodump exit code: 0
+Archivos copiados  : OK (docker cp)

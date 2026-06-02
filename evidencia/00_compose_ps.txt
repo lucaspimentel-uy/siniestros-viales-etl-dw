@@ -1,0 +1,6 @@
+﻿NAME                          IMAGE                COMMAND                  SERVICE            CREATED         STATUS                   PORTS
+siniestros_mongodb            mongo:6.0            "/bin/bash /mongo-enÔÇª"   mongodb            4 minutes ago   Up 4 minutes (healthy)   127.0.0.1:27017->27017/tcp
+siniestros_mongodb2           mongo:6.0            "/bin/bash /mongo-enÔÇª"   mongodb2           4 minutes ago   Up 4 minutes             27017/tcp
+siniestros_mongodb3           mongo:6.0            "/bin/bash /mongo-enÔÇª"   mongodb3           4 minutes ago   Up 4 minutes             27017/tcp
+siniestros_postgres           postgres:15-alpine   "docker-entrypoint.sÔÇª"   postgres           4 minutes ago   Up 4 minutes (healthy)   127.0.0.1:5432->5432/tcp
+siniestros_postgres_standby   postgres:15-alpine   "/bin/bash /init-staÔÇª"   postgres_standby   3 minutes ago   Up 3 minutes (healthy)   127.0.0.1:5433->5432/tcp

@@ -1,0 +1,3 @@
+﻿mongodb:27017: PRIMARY
+mongodb2:27017: SECONDARY
+mongodb3:27017: ARBITER
