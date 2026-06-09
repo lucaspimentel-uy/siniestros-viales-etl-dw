@@ -67,8 +67,8 @@ UF_REGIAO = {
 }
 
 def cargar_brasil_chunks(chunk_size=200000):
-    from load_sql import get_conn as pg_conn, cargar_pais, cargar_fuentes
-    from load_nosql import get_client, cargar_pais_mongo
+    from load.loader_postgres import get_conn as pg_conn, cargar_pais, cargar_fuentes
+    from load.loader_mongo import get_client, cargar_pais_mongo
 
     MONGO_DB = os.getenv('MONGO_DB')
     COLS = ['num_acidente','data_acidente','uf_acidente','tp_acidente',

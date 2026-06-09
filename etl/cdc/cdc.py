@@ -64,7 +64,7 @@ def actualizar_control(conn, pais, ultima_fecha, registros):
     cur.close()
 
 def carga_incremental_sql(conn, df, pais, id_fuente):
-    from load.loader_postgres import cargar_pais, limpiar as fn_limpiar
+    from load.loader_postgres import cargar_pais
     import numpy as np
 
     ultima_fecha = get_ultima_fecha(conn, pais)
@@ -83,8 +83,7 @@ def carga_incremental_sql(conn, df, pais, id_fuente):
         logging.info(f"[CDC] {pais}: sin registros nuevos")
         return 0
 
-    from load_sql import cargar_pais as cp
-    ins, err = cp(conn, df_nuevo, id_fuente)
+    ins, err = cargar_pais(conn, df_nuevo, id_fuente)
 
     if len(df_nuevo) > 0:
         max_fecha = df_nuevo['fecha'].max()

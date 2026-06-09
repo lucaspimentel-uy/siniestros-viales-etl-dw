@@ -1,5 +1,6 @@
 import pandas as pd
 import psycopg2
+from psycopg2.extras import execute_values
 import os
 import logging
 import numpy as np
@@ -77,64 +78,132 @@ def cargar_rechazados(conn, df_rechazados):
     logging.info(f"[LOAD_SQL] Rechazados: {len(df_rechazados)}")
     print(f"✅ Rechazados cargados: {len(df_rechazados)}")
 
-def cargar_pais(conn, df, id_fuente):
-    cur = conn.cursor()
-    insertados = 0
-    errores = 0
+def _prep_col(df, col, default=None):
+    """Extrae una columna del DF como lista de tipos nativos Python (None donde hay NaN/NaT)."""
+    if col not in df.columns:
+        return [default] * len(df)
+    out = []
+    for v in df[col]:
+        if v is None:
+            out.append(default)
+        elif isinstance(v, float) and np.isnan(v):
+            out.append(default)
+        elif isinstance(v, type(pd.NaT)) or v is pd.NaT:
+            out.append(default)
+        elif isinstance(v, np.integer):
+            out.append(int(v))
+        elif isinstance(v, np.floating):
+            out.append(float(v))
+        elif isinstance(v, pd.Timestamp):
+            out.append(v.to_pydatetime())
+        else:
+            out.append(v)
+    return out
 
-    for _, row in df.iterrows():
+
+def _insertar_fila_a_fila(cur, conn, slice_data, id_fuente):
+    """Fallback fila-a-fila cuando un batch falla (e.g. constraint violation)."""
+    ins = err = 0
+    pais_v, region_v, muni_v, tveh_v, fecha_v, hora_v, tacc_v, grav_v, lat_v, lon_v = slice_data
+    for j in range(len(pais_v)):
         try:
-            # 1. Ubicacion
-            cur.execute("""
-                INSERT INTO proyecto.ubicacion (id_ubicacion, pais, region, municipio)
-                VALUES (DEFAULT, %s, %s, %s) RETURNING id_ubicacion
-            """, (
-                limpiar(row.get('pais')),
-                limpiar(row.get('region')),
-                limpiar(row.get('municipio')),
-            ))
-            id_ubicacion = cur.fetchone()[0]
-
-            # 2. Vehiculo
-            cur.execute("""
-                INSERT INTO proyecto.vehiculo (id_vehiculo, tipo_vehiculo)
-                VALUES (DEFAULT, %s) RETURNING id_vehiculo
-            """, (limpiar(row.get('tipo_vehiculo', 'Desconocido')),))
-            id_vehiculo = cur.fetchone()[0]
-
-            # 3. Accidente (sin id_persona — tabla persona eliminada del modelo)
+            cur.execute(
+                "INSERT INTO proyecto.ubicacion (pais, region, municipio) VALUES (%s,%s,%s) RETURNING id_ubicacion",
+                (pais_v[j], region_v[j], muni_v[j]))
+            id_ub = cur.fetchone()[0]
+            cur.execute(
+                "INSERT INTO proyecto.vehiculo (tipo_vehiculo) VALUES (%s) RETURNING id_vehiculo",
+                (tveh_v[j],))
+            id_veh = cur.fetchone()[0]
             cur.execute("""
                 INSERT INTO proyecto.accidentes
-                    (fecha, hora, tipo_accidente, gravedad,
-                     latitud, longitud,
+                    (fecha, hora, tipo_accidente, gravedad, latitud, longitud,
                      id_ubicacion, id_vehiculo, id_fuente)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """, (
-                limpiar(row.get('fecha')),
-                limpiar(row.get('hora')),
-                limpiar(row.get('tipo_accidente')),
-                limpiar(row.get('gravedad')),
-                limpiar(row.get('latitud')),
-                limpiar(row.get('longitud')),
-                id_ubicacion,
-                id_vehiculo,
-                id_fuente,
-            ))
-            insertados += 1
-
-        except Exception as e:
-            errores += 1
-            conn.rollback()
-            if errores <= 3:
-                print(f"   ⚠️ Error ejemplo: {e}")
-            logging.warning(f"[LOAD_SQL] Error fila: {e}")
-            continue
-
-        if insertados % 10000 == 0:
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """, (fecha_v[j], hora_v[j], tacc_v[j], grav_v[j],
+                  lat_v[j], lon_v[j], id_ub, id_veh, id_fuente))
             conn.commit()
-            print(f"   ... {insertados} registros insertados")
+            ins += 1
+        except Exception as exc:
+            conn.rollback()
+            err += 1
+            if err <= 3:
+                logging.warning(f"[LOAD_SQL] Error fila: {exc}")
+    return ins, err
 
-    conn.commit()
+
+def cargar_pais(conn, df, id_fuente, batch_size=5000):
+    """
+    Carga en batch con execute_values (3 INSERT por lote, no por fila).
+    Fallback automático a fila-a-fila si un lote falla.
+    """
+    if df is None or len(df) == 0:
+        return 0, 0
+
+    # Preparar arrays una sola vez (evita overhead de iterrows por fila)
+    pais_v  = _prep_col(df, 'pais', 'Desconocido')
+    region_v = _prep_col(df, 'region')
+    muni_v  = _prep_col(df, 'municipio')
+    tveh_v  = _prep_col(df, 'tipo_vehiculo', 'Desconocido')
+    fecha_v = _prep_col(df, 'fecha')
+    hora_v  = _prep_col(df, 'hora')
+    tacc_v  = _prep_col(df, 'tipo_accidente')
+    grav_v  = _prep_col(df, 'gravedad')
+    lat_v   = _prep_col(df, 'latitud')
+    lon_v   = _prep_col(df, 'longitud')
+
+    n = len(df)
+    insertados = 0
+    errores    = 0
+    cur = conn.cursor()
+
+    for i in range(0, n, batch_size):
+        j = min(i + batch_size, n)
+        sl = slice(i, j)
+
+        datos_ub  = list(zip(pais_v[sl], region_v[sl], muni_v[sl]))
+        datos_veh = [(v,) for v in tveh_v[sl]]
+
+        try:
+            # page_size=len(datos) fuerza una sola sentencia SQL por lote
+            # → cur.fetchall() captura todos los RETURNING ids, no solo la última página
+            execute_values(cur,
+                "INSERT INTO proyecto.ubicacion (pais, region, municipio) VALUES %s RETURNING id_ubicacion",
+                datos_ub, page_size=len(datos_ub))
+            ids_ub = [r[0] for r in cur.fetchall()]
+
+            execute_values(cur,
+                "INSERT INTO proyecto.vehiculo (tipo_vehiculo) VALUES %s RETURNING id_vehiculo",
+                datos_veh, page_size=len(datos_veh))
+            ids_veh = [r[0] for r in cur.fetchall()]
+
+            datos_acc = list(zip(
+                fecha_v[sl], hora_v[sl], tacc_v[sl], grav_v[sl],
+                lat_v[sl], lon_v[sl],
+                ids_ub, ids_veh, [id_fuente] * len(ids_ub),
+            ))
+            execute_values(cur, """
+                INSERT INTO proyecto.accidentes
+                    (fecha, hora, tipo_accidente, gravedad, latitud, longitud,
+                     id_ubicacion, id_vehiculo, id_fuente)
+                VALUES %s
+            """, datos_acc, page_size=2000)
+
+            conn.commit()
+            insertados += len(ids_ub)
+            if insertados % 50000 == 0:
+                print(f"   ... {insertados:,} registros insertados")
+
+        except Exception as exc:
+            conn.rollback()
+            logging.warning(f"[LOAD_SQL] Lote {i}:{j} falló ({exc}), reintento fila-a-fila")
+            slice_data = (pais_v[sl], region_v[sl], muni_v[sl], tveh_v[sl],
+                          fecha_v[sl], hora_v[sl], tacc_v[sl], grav_v[sl],
+                          lat_v[sl], lon_v[sl])
+            ins_f, err_f = _insertar_fila_a_fila(cur, conn, slice_data, id_fuente)
+            insertados += ins_f
+            errores    += err_f
+
     cur.close()
     return insertados, errores
 

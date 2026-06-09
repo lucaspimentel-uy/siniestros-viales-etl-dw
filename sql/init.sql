@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS proyecto.accidentes (
     id_accidente   SERIAL PRIMARY KEY,
     fecha          DATE NOT NULL CHECK (fecha <= CURRENT_DATE),
     hora           TIME,
-    tipo_accidente VARCHAR(40),
+    tipo_accidente VARCHAR(200),
     gravedad       VARCHAR(20) CHECK (gravedad IN ('fatal', 'grave', 'leve', 'solo_danos')),
     latitud        DECIMAL(9,6),
     longitud       DECIMAL(9,6),

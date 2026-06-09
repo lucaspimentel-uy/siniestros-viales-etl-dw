@@ -210,7 +210,7 @@ services:
       LOG_PATH: /app/logs
       OPENMETEO_BASE_URL: ${OPENMETEO_BASE_URL}
       ETL_MODE: ${ETL_MODE:-full}
-      ETL_MAX_ROWS: "100000"
+      ETL_MAX_ROWS: "0"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
     volumes:

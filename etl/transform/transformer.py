@@ -22,6 +22,16 @@ import logging
 import os
 from dotenv import load_dotenv
 
+# Singleton: el Transformer pyproj es caro de instanciar — se crea una sola vez
+_TRANSFORMER_UY = None
+
+def _get_transformer_uy():
+    global _TRANSFORMER_UY
+    if _TRANSFORMER_UY is None:
+        from pyproj import Transformer
+        _TRANSFORMER_UY = Transformer.from_crs("epsg:32721", "epsg:4326", always_xy=True)
+    return _TRANSFORMER_UY
+
 load_dotenv('/app/config/.env')
 LOG_PATH = os.getenv('LOG_PATH', '/app/logs')
 
@@ -63,20 +73,20 @@ PROVINCIAS = {
 
 # ── Utilidades ───────────────────────────────────────────────────────────────
 
-def utm_a_wgs84(x, y, zona=21, hemisferio='S'):
-    """Reproyecta coordenadas UTM → WGS84 usando pyproj (EPSG 32721 para UY)."""
-    try:
-        from pyproj import Transformer
-        epsg_utm = 32700 + zona if hemisferio == 'S' else 32600 + zona
-        transformer = Transformer.from_crs(
-            f"epsg:{epsg_utm}", "epsg:4326", always_xy=True
-        )
-        lon, lat = transformer.transform(float(x), float(y))
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            return None, None
-        return round(lat, 6), round(lon, 6)
-    except Exception:
-        return None, None
+def utm_a_wgs84_vectorizado(xs, ys):
+    """
+    Reproyecta arrays de coordenadas UTM zona 21S → WGS84 (EPSG 32721 → 4326).
+    Usa el Transformer singleton — se crea una sola vez por proceso.
+    Retorna (lats, lons) como arrays float (np.nan donde la coord es inválida).
+    """
+    transformer = _get_transformer_uy()
+    xs = np.asarray(xs, dtype=float)
+    ys = np.asarray(ys, dtype=float)
+    lons, lats = transformer.transform(xs, ys)
+    valido = (-90 <= lats) & (lats <= 90) & (-180 <= lons) & (lons <= 180)
+    lats = np.where(valido, np.round(lats, 6), np.nan)
+    lons = np.where(valido, np.round(lons, 6), np.nan)
+    return lats, lons
 
 
 def parsear_fecha_mixta(valor):
@@ -158,17 +168,17 @@ def transformar_uruguay(df_raw):
     rechazados.append(df[mask_sin_fecha].assign(motivo_rechazo='Fecha inválida'))
     df = df[~mask_sin_fecha]
 
-    # Coordenadas UTM zona 21S → WGS84 (4e)
-    df['latitud']  = None
-    df['longitud'] = None
+    # Coordenadas UTM zona 21S → WGS84 (vectorizado — 1 llamada sobre arrays)
+    df['latitud']  = np.nan
+    df['longitud'] = np.nan
     mask_coord = df['coord_x'].notna() & df['coord_y'].notna()
     if mask_coord.any():
-        coords = df[mask_coord].apply(
-            lambda row: utm_a_wgs84(row['coord_x'], row['coord_y'], zona=21, hemisferio='S'),
-            axis=1
+        lats, lons = utm_a_wgs84_vectorizado(
+            df.loc[mask_coord, 'coord_x'].values,
+            df.loc[mask_coord, 'coord_y'].values,
         )
-        df.loc[mask_coord, 'latitud']  = coords.apply(lambda c: c[0])
-        df.loc[mask_coord, 'longitud'] = coords.apply(lambda c: c[1])
+        df.loc[mask_coord, 'latitud']  = lats
+        df.loc[mask_coord, 'longitud'] = lons
 
     mask_sin_coord = df['latitud'].isna()
     rechazados.append(df[mask_sin_coord].assign(motivo_rechazo='Coordenadas inválidas'))
@@ -323,36 +333,52 @@ def transformar_espana(df_raw):
     # Tipo accidente
     df['tipo_accidente'] = df['TIPO_ACCIDENTE'].fillna('Sin datos') if 'TIPO_ACCIDENTE' in df.columns else 'Sin datos'
 
-    # Expandir a 1 fila por víctima con gravedad granular (fatal/grave/leve/solo_danos)
-    filas = []
-    for _, row in df.iterrows():
-        mu = int(row['TOTAL_MU24H']) if pd.notna(row.get('TOTAL_MU24H')) else 0
-        hg = int(row['TOTAL_HG24H']) if pd.notna(row.get('TOTAL_HG24H')) else 0
-        hl = int(row['TOTAL_HL24H']) if pd.notna(row.get('TOTAL_HL24H')) else 0
+    # Expandir a 1 fila por víctima — versión vectorizada con np.repeat
+    df = df.reset_index(drop=True)
+    df['latitud']  = None
+    df['longitud'] = None
 
-        base = {
-            'fecha':          row['fecha'],
-            'hora':           row['hora'],
-            'tipo_accidente': row['tipo_accidente'],
-            'region':         row['region'],
-            'municipio':      row['municipio'],
-            'latitud':        None,
-            'longitud':       None,
-            'pais':           'España',
-            'tipo_vehiculo':  'Desconocido',
-        }
+    mu = df['TOTAL_MU24H'].fillna(0).astype(int).clip(lower=0)
+    hg = df['TOTAL_HG24H'].fillna(0).astype(int).clip(lower=0)
+    hl = df['TOTAL_HL24H'].fillna(0).astype(int).clip(lower=0)
 
-        if mu == 0 and hg == 0 and hl == 0:
-            filas.append({**base, 'gravedad': 'solo_danos'})
-        else:
-            for _ in range(mu):
-                filas.append({**base, 'gravedad': 'fatal'})
-            for _ in range(hg):
-                filas.append({**base, 'gravedad': 'grave'})
-            for _ in range(hl):
-                filas.append({**base, 'gravedad': 'leve'})
+    BASE_COLS = ['fecha', 'hora', 'tipo_accidente', 'region',
+                 'municipio', 'latitud', 'longitud', 'pais', 'tipo_vehiculo']
 
-    df_out = pd.DataFrame(filas)
+    partes = []
+
+    # Filas sin víctimas → 1 fila solo_danos cada una
+    mask_cero = (mu == 0) & (hg == 0) & (hl == 0)
+    if mask_cero.any():
+        d = df.loc[mask_cero, BASE_COLS].copy()
+        d['gravedad'] = 'solo_danos'
+        partes.append(d)
+
+    # Fatales: repetir la fila mu veces
+    mask_mu = mu > 0
+    if mask_mu.any():
+        idx = np.repeat(df.index[mask_mu].values, mu.values[mask_mu])
+        d = df.iloc[idx][BASE_COLS].copy()
+        d['gravedad'] = 'fatal'
+        partes.append(d)
+
+    # Heridos graves
+    mask_hg = hg > 0
+    if mask_hg.any():
+        idx = np.repeat(df.index[mask_hg].values, hg.values[mask_hg])
+        d = df.iloc[idx][BASE_COLS].copy()
+        d['gravedad'] = 'grave'
+        partes.append(d)
+
+    # Heridos leves
+    mask_hl = hl > 0
+    if mask_hl.any():
+        idx = np.repeat(df.index[mask_hl].values, hl.values[mask_hl])
+        d = df.iloc[idx][BASE_COLS].copy()
+        d['gravedad'] = 'leve'
+        partes.append(d)
+
+    df_out = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame(columns=BASE_COLS + ['gravedad'])
 
     rech_df = pd.concat(rechazados, ignore_index=True) if rechazados else pd.DataFrame()
     logging.info(f"[TRANSFORM] España: {len(df_out)} válidos | {len(rech_df)} rechazados")
