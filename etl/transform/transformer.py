@@ -333,53 +333,24 @@ def transformar_espana(df_raw):
     # Tipo accidente
     df['tipo_accidente'] = df['TIPO_ACCIDENTE'].fillna('Sin datos') if 'TIPO_ACCIDENTE' in df.columns else 'Sin datos'
 
-    # Expandir a 1 fila por víctima — versión vectorizada con np.repeat
-    df = df.reset_index(drop=True)
-    df['latitud']      = None
-    df['longitud']     = None
+    # 1 fila por accidente — gravedad según peor resultado registrado
+    df['latitud']       = None
+    df['longitud']      = None
     df['tipo_vehiculo'] = None
 
     mu = df['TOTAL_MU24H'].fillna(0).astype(int).clip(lower=0)
     hg = df['TOTAL_HG24H'].fillna(0).astype(int).clip(lower=0)
     hl = df['TOTAL_HL24H'].fillna(0).astype(int).clip(lower=0)
 
-    BASE_COLS = ['fecha', 'hora', 'tipo_accidente', 'region',
-                 'municipio', 'latitud', 'longitud', 'pais', 'tipo_vehiculo']
+    df['gravedad'] = np.select(
+        [mu > 0, hg > 0, hl > 0],
+        ['fatal', 'grave', 'leve'],
+        default='solo_danos'
+    )
 
-    partes = []
-
-    # Filas sin víctimas → 1 fila solo_danos cada una
-    mask_cero = (mu == 0) & (hg == 0) & (hl == 0)
-    if mask_cero.any():
-        d = df.loc[mask_cero, BASE_COLS].copy()
-        d['gravedad'] = 'solo_danos'
-        partes.append(d)
-
-    # Fatales: repetir la fila mu veces
-    mask_mu = mu > 0
-    if mask_mu.any():
-        idx = np.repeat(df.index[mask_mu].values, mu.values[mask_mu])
-        d = df.iloc[idx][BASE_COLS].copy()
-        d['gravedad'] = 'fatal'
-        partes.append(d)
-
-    # Heridos graves
-    mask_hg = hg > 0
-    if mask_hg.any():
-        idx = np.repeat(df.index[mask_hg].values, hg.values[mask_hg])
-        d = df.iloc[idx][BASE_COLS].copy()
-        d['gravedad'] = 'grave'
-        partes.append(d)
-
-    # Heridos leves
-    mask_hl = hl > 0
-    if mask_hl.any():
-        idx = np.repeat(df.index[mask_hl].values, hl.values[mask_hl])
-        d = df.iloc[idx][BASE_COLS].copy()
-        d['gravedad'] = 'leve'
-        partes.append(d)
-
-    df_out = pd.concat(partes, ignore_index=True) if partes else pd.DataFrame(columns=BASE_COLS + ['gravedad'])
+    COLS_OUT = ['fecha', 'hora', 'tipo_accidente', 'gravedad', 'region',
+                'municipio', 'latitud', 'longitud', 'pais', 'tipo_vehiculo']
+    df_out = df[COLS_OUT].copy().reset_index(drop=True)
 
     rech_df = pd.concat(rechazados, ignore_index=True) if rechazados else pd.DataFrame()
     logging.info(f"[TRANSFORM] España: {len(df_out)} válidos | {len(rech_df)} rechazados")
