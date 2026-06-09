@@ -207,6 +207,7 @@ def ejecutar_enriquecimiento():
     # Resumen final
     conn = psycopg2.connect(**DB_CONFIG)
     cur = conn.cursor()
+    cur.execute("SET max_parallel_workers_per_gather = 0")
     cur.execute("""
         SELECT u.pais,
                COUNT(*) as total,
