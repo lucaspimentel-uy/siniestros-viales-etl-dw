@@ -38,12 +38,11 @@ def limpiar_valor(v):
         return v.item()
     return v
 
-def fila_a_documento(row, pais):
+def fila_a_documento(row, pais, id_fuente):
     lat = limpiar_valor(row.get('latitud'))
     lon = limpiar_valor(row.get('longitud'))
     pais_val = limpiar_valor(row.get('pais', pais))
 
-    # Coordenadas en orden GeoJSON obligatorio: [longitud, latitud]
     coordenadas = (
         {'type': 'Point', 'coordinates': [lon, lat]}
         if lat is not None and lon is not None
@@ -55,18 +54,17 @@ def fila_a_documento(row, pais):
         'fecha':          limpiar_valor(row.get('fecha')),
         'hora':           limpiar_valor(row.get('hora')),
         'tipo_accidente': limpiar_valor(row.get('tipo_accidente')),
-        # gravedad al nivel raíz — vocabulario controlado {fatal,grave,leve,solo_danos}
         'gravedad':       limpiar_valor(row.get('gravedad')),
+        'id_fuente':      id_fuente,
         'ubicacion': {
             'pais':        pais_val,
             'region':      limpiar_valor(row.get('region')),
             'municipio':   limpiar_valor(row.get('municipio')),
             'coordenadas': coordenadas,
         },
-        # subdocumento 'involucrado' eliminado — sin sexo/edad/resultado (6a)
     }
 
-def cargar_pais_mongo(db, df, pais, batch_size=5000):
+def cargar_pais_mongo(db, df, pais, id_fuente, batch_size=5000):
     collection = db.accidentes
     insertados = 0
     errores    = 0
@@ -76,7 +74,7 @@ def cargar_pais_mongo(db, df, pais, batch_size=5000):
         documentos = []
         for _, row in batch.iterrows():
             try:
-                doc = fila_a_documento(row, pais)
+                doc = fila_a_documento(row, pais, id_fuente)
                 documentos.append(doc)
             except Exception as e:
                 errores += 1

@@ -141,7 +141,7 @@ def cargar_brasil_chunks(chunk_size=200000):
         ins, err = cargar_pais(conn_sql, chunk, 2)
         conn_sql.close()
 
-        ins_m, _ = cargar_pais_mongo(db, chunk, 'brasil')
+        ins_m, _ = cargar_pais_mongo(db, chunk, 'brasil', id_fuente=2)
 
         total_sql   += ins
         total_mongo += ins_m
