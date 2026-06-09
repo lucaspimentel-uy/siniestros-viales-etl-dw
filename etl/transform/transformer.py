@@ -335,8 +335,9 @@ def transformar_espana(df_raw):
 
     # Expandir a 1 fila por víctima — versión vectorizada con np.repeat
     df = df.reset_index(drop=True)
-    df['latitud']  = None
-    df['longitud'] = None
+    df['latitud']      = None
+    df['longitud']     = None
+    df['tipo_vehiculo'] = None
 
     mu = df['TOTAL_MU24H'].fillna(0).astype(int).clip(lower=0)
     hg = df['TOTAL_HG24H'].fillna(0).astype(int).clip(lower=0)
