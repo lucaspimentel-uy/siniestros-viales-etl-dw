@@ -59,6 +59,8 @@ PG_READ = dict(
     dbname=os.getenv("PG_DB",     os.getenv("POSTGRES_DB",   "siniestros_db")),
     user=os.getenv("PG_DASHBOARD_USER",    "dashboard_user"),
     password=os.getenv("PG_DASHBOARD_PASSWORD", "dash_2026"),
+    # Deshabilita parallel workers para evitar ENOSPC en /dev/shm del contenedor
+    options="-c max_parallel_workers_per_gather=0",
 )
 PG_WRITE = dict(
     host=os.getenv("PG_HOST",     os.getenv("POSTGRES_HOST", "localhost")),
@@ -66,6 +68,7 @@ PG_WRITE = dict(
     dbname=os.getenv("PG_DB",     os.getenv("POSTGRES_DB",   "siniestros_db")),
     user=os.getenv("PG_USER", "etl_user"),
     password=os.getenv("PG_PASSWORD", "etl_2026"),
+    options="-c max_parallel_workers_per_gather=0",
 )
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 MONGO_DB  = os.getenv("MONGO_DB",  "siniestros_nosql")
