@@ -2,105 +2,103 @@
 
 ## Metodología
 
-La evaluación de rendimiento se realizó sobre la misma máquina anfitriona (*single-node*), sin cargas paralelas significativas, para garantizar la comparabilidad de los resultados. Se distinguen cuatro dimensiones de análisis: tiempo de carga completa del pipeline (D1), *overhead* de la carga incremental CDC (D2), latencia de las consultas analíticas Q1–Q10 (D3), e impacto del uso de índices sobre el tiempo de respuesta (D4).
+La evaluación de rendimiento se realizó sobre la misma máquina anfitriona (*single-node* con Docker Desktop en Windows 11), sin cargas paralelas significativas, para garantizar la comparabilidad de los resultados. Se distinguen cuatro dimensiones de análisis: tiempo de carga completa del pipeline (D1), *overhead* de la carga incremental CDC (D2), latencia de las consultas analíticas Q1–Q10 (D3), e impacto del uso de índices sobre el tiempo de respuesta (D4).
 
 Todos los tiempos son tiempos de *wall-clock* medidos con `time.perf_counter()` de Python, que provee resolución de nanosegundos en plataformas modernas (Van Rossum & Drake, 2023). Para D3 se ejecutaron cinco corridas por consulta, descartando la primera (caché fría), y se reportan mediana y percentil 95 sobre las cuatro corridas restantes. Para D4 el estado de los índices se alteró únicamente a nivel de sesión PostgreSQL (`SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off`) y mediante `hint({$natural: 1})` en MongoDB, sin modificar ni eliminar objetos de catálogo en producción (PostgreSQL Global Development Group, 2024; MongoDB, Inc., 2024).
 
-La reproducibilidad está garantizada por `random.seed(42)` en la generación de registros sintéticos de D2. El script `tests/test_rendimiento.py` puede re-ejecutarse sobre el mismo *dataset* obteniendo resultados comparables.
+La reproducibilidad está garantizada por `random.seed(42)` en la generación de registros sintéticos de D2. El script `tests/test_rendimiento.py` puede re-ejecutarse sobre el mismo *dataset* obteniendo resultados comparables. Las mediciones de D3 y D4 se realizaron con `max_parallel_workers_per_gather = 0` a nivel de sesión, dado que el entorno Docker Desktop en Windows limita el segmento de memoria compartida (`/dev/shm`) a 64 MB, insuficiente para alojar *workers* paralelos de PostgreSQL sobre la tabla de 9,26 M filas; los tiempos reportados corresponden por lo tanto a ejecución serial.
 
 ---
 
 ## D1 — Tiempo de carga completa del pipeline
 
-La carga completa se mide desde el inicio de la etapa de extracción hasta la confirmación de la inserción en MongoDB. Se documentaron dos corridas controladas con `ETL_MAX_ROWS` limitado, más una proyección lineal al volumen real de 9,26 millones de registros.
+La carga completa se mide desde el inicio de la etapa de extracción hasta la confirmación de la inserción en MongoDB, ejecutando `main_por_pais.py` con `ETL_MAX_ROWS = 0` (sin límite) sobre el *dataset* completo de 9 266 912 registros.
 
-**Tabla 4.2.6-1. Tiempos de carga completa por volumen (corridas del 2026-06-01/02)**
+**Tabla 4.2.6-1. Tiempos medidos por país — carga completa 2026-06-09**
 
-| Corrida | Registros por país | Total registros | Extracción (s) | Transformación (s) | Carga SQL (s) | Carga NoSQL (s) | Total (min) |
-|---|---|---|---|---|---|---|---|
-| C1 — 10 k/país | 10 000 | 33 226 | 0,61 | 80,08 | 87,50 | 5,00 | **2,92** |
-| C2 — 100 k/país | 100 000 | 200 000¹ | n/d | n/d | n/d | n/d | **56,87** |
-| Proyección — volumen real | 3 083 637² | 9 266 912 | — | — | — | — | **~524** |
+| País | Registros | Extracción (s) | Transformación (s) | Carga SQL (s) | Carga MongoDB (s) | Total (s) |
+|---|---|---|---|---|---|---|
+| Uruguay | 224 694 | 1,6 | 55,3 | 95,4 | 50,9 | **203,2** |
+| Brasil | 8 371 800 | — | — | — | — | **4 764,6** ¹ |
+| España | 670 418 | 12,2 | 6,8 | 178,8 | 84,8 | **282,6** |
+| **Total** | **9 266 912** | | | | | **~5 250 s (~87,5 min)** |
 
-¹ España no insertó registros SQL en C2 por violación de *constraint* de vocabulario con la versión anterior del *transformer* (ya corregida). MongoDB acumuló 331 269 documentos.  
-² Promedio de los tres países: Uruguay 224 694, Brasil 8 371 800, España 670 418.
+¹ Brasil se procesa en 42 *chunks* de 200 000 registros (`extract_brasil_chunks.py`); la extracción, transformación y carga se ejecutan en streaming sin materializar el *dataset* completo en memoria.
 
-**Análisis por etapa (corrida C1):** La transformación concentra el 45,7 % del tiempo total (80 s de 175 s), dominada por la reproyección de coordenadas UTM→WGS84 en Uruguay mediante `pyproj.Transformer` (EPSG 32721 → EPSG 4326). La carga SQL representa el 50,0 % (87,5 s), con latencia proporcional al volumen de inserciones por lote. La extracción (0,61 s) y la carga NoSQL (5,0 s) son despreciables en comparación.
-
-La proyección a 9,26 M registros es conservadora porque no considera la aceleración por *bulk insert*, el paralelismo por país, ni la limitación de E/S de disco al escalar. Se documenta como cota superior orientativa (Kleppmann, 2017).
+**Análisis por etapa:** En Uruguay, la transformación concentra el 27,2 % del tiempo total (55,3 s de 203,2 s), dominada principalmente por la reproyección de coordenadas UTM→WGS84 mediante `pyproj.Transformer` (EPSG 32721 → EPSG 4326) vectorizada sobre arrays NumPy — una optimización respecto de la implementación anterior que instanciaba el *transformer* por fila. La carga SQL (95,4 s) utiliza `psycopg2.extras.execute_values` con `page_size = len(lote)` para garantizar que `RETURNING` capture todos los identificadores generados en un único `INSERT` múltiple. Brasil domina el tiempo total (90,7 %) por su volumen de 8,37 M registros, con un *throughput* efectivo de ~1 756 registros/s en la carga SQL. España es la etapa más rápida gracias a la ausencia de reproyección y al menor volumen relativo.
 
 ---
 
 ## D2 — *Overhead* del CDC incremental
 
-El CDC (*Change Data Capture*) se mide en dos escenarios: detección sin registros nuevos (coste de la consulta de control) y carga de 1 000 registros sintéticos seguida de `ROLLBACK` para no modificar el estado de producción.
+El CDC (*Change Data Capture*) se mide en dos escenarios: detección sin registros nuevos (coste de la consulta de control) y carga de 1 000 registros sintéticos seguida de `ROLLBACK` para no modificar el estado de producción. Medición ejecutada el 2026-06-09 con el *dataset* completo de 9,26 M registros activo.
 
 **Tabla 4.2.6-2. Tiempos del ciclo CDC incremental**
 
 | Escenario | Operación | Registros | Tiempo (ms) | Obs. |
 |---|---|---|---|---|
-| A — sin nuevos | SELECT detección | 0 | `[ejecutar script]` | Solo *overhead* de consulta |
-| B — 1 000 nuevos | INSERT sintéticos | 1 000 | `[ejecutar script]` | ROLLBACK al finalizar |
-| B — 1 000 nuevos | SELECT post-insert | — | `[ejecutar script]` | Filtro fecha > última carga |
-| B — total | INSERT + SELECT | 1 000 | `[ejecutar script]` | Tiempo total ciclo B |
+| A — sin nuevos | `SELECT` detección (`fecha > última_carga`) | 0 | **2,6** | Solo *overhead* de consulta |
+| B — 1 000 nuevos | `INSERT` sintéticos sobre `proyecto.accidentes` | 1 000 | **724,7** | *Throughput*: ~1 381 filas/s |
+| B — 1 000 nuevos | `SELECT` post-insert (filtro `fecha >`) | — | **0,7** | Filtro sobre índice `idx_accidentes_fecha` |
+| B — total | `INSERT` + `SELECT` + `ROLLBACK` | 1 000 | **725,5** | Estado de producción sin cambios |
 
-> **Nota de ejecución:** completar los valores de esta tabla ejecutando `python -m tests.test_rendimiento` desde el directorio `/app` del contenedor ETL. Los resultados se persisten en `logs/reporte_rendimiento_YYYYMMDD_HHMMSS.json`.
-
-El escenario A cuantifica el coste de "no hacer nada" en una ejecución de CDC sin cambios, relevante para la programación de tareas periódicas. El escenario B permite estimar el *throughput* de inserción incremental (filas/segundo) bajo condiciones de carga baja.
+El escenario A confirma que el coste de "no hacer nada" en una ejecución CDC sin cambios es despreciable (2,6 ms), lo que hace viable una programación horaria o sub-horaria sin impacto en el sistema. El escenario B muestra que la inserción incremental de 1 000 registros tarda menos de 1 segundo (724,7 ms), con el *SELECT* de detección adicional sumando apenas 0,7 ms gracias al índice `idx_accidentes_fecha`.
 
 ---
 
 ## D3 — Latencia de las consultas analíticas Q1–Q10
 
-Cada consulta fue ejecutada cinco veces. La primera corrida precalienta el plan de ejecución y se descarta; los estadísticos se calculan sobre las cuatro corridas restantes.
+Cada consulta fue ejecutada cinco veces sobre el *dataset* completo (9 266 912 registros en PostgreSQL; 9 266 912 documentos en MongoDB). La primera corrida precalienta el plan de ejecución y se descarta; los estadísticos se calculan sobre las cuatro corridas restantes. Ejecución serial (`max_parallel_workers_per_gather = 0`).
 
 **Tabla 4.2.6-3. Tiempos de respuesta Q1–Q10 (PostgreSQL) — mediana y p95**
 
 | Consulta | Descripción | Mediana (ms) | p95 (ms) | Estado |
 |---|---|---|---|---|
-| Q1 — `evolucion_anual` | COUNT por año y país, 2018–2025 | `[ejecutar]` | `[ejecutar]` | — |
-| Q2 — `variacion_interanual` | LAG *window function* sobre totales anuales | `[ejecutar]` | `[ejecutar]` | — |
-| Q2b — `gravedad_pais_anio` | Distribución de gravedad por país | `[ejecutar]` | `[ejecutar]` | — |
-| Q3 — `franja_horaria` | % fatal por hora del día y país | `[ejecutar]` | `[ejecutar]` | — |
-| Q4 — `dia_semana` | % siniestros y fatales por día de semana | `[ejecutar]` | `[ejecutar]` | — |
-| Q5 — `estacionalidad` | COUNT por mes y país | `[ejecutar]` | `[ejecutar]` | — |
-| Q6 — `top_regiones` | TOP 20 regiones con OVER() *window* | `[ejecutar]` | `[ejecutar]` | — |
-| Q7 — `tipos_accidente` | GROUP BY tipo y país | `[ejecutar]` | `[ejecutar]` | — |
-| Q8 — `clima_lluvia` | JOIN condicion_climatica, caso lluvia/no lluvia | `[ejecutar]` | `[ejecutar]` | — |
-| Q10 — `covid_disrupcion` | CTE doble con baseline 2018–2019 | `[ejecutar]` | `[ejecutar]` | — |
+| Q1 — `evolucion_anual` | COUNT por año y país, 2018–2025 | **26 686,9** | 28 005,0 | ok |
+| Q2 — `variacion_interanual` | LAG *window function* sobre totales anuales | **6 542,1** | 7 408,2 | ok |
+| Q2b — `gravedad_pais_anio` | Distribución de gravedad por país | **14 662,6** | 14 870,5 | ok |
+| Q3 — `franja_horaria` | % fatal por hora del día y país | **15 489,6** | 17 719,8 | ok |
+| Q4 — `dia_semana` | % siniestros y fatales por día de semana | **21 077,7** | 21 449,3 | ok |
+| Q5 — `estacionalidad` | COUNT por mes y país | **16 047,8** | 16 866,2 | ok |
+| Q6 — `top_regiones` | TOP regiones con `OVER()` *window* | **15 361,4** | 15 540,6 | ok |
+| Q7 — `tipos_accidente` | GROUP BY tipo y país | **15 225,2** | 16 736,7 | ok |
+| Q8 — `clima_lluvia` | JOIN `condicion_climatica`, lluvia vs. no lluvia | **12 914,4** | 13 140,4 | ok |
+| Q10 — `covid_disrupcion` | CTE doble con *baseline* 2018–2019 | **32 510,3** | 41 787,0 | ok |
 
 **Tabla 4.2.6-4. Tiempos de respuesta Q9 (MongoDB) — agregación nativa**
 
 | Pipeline | Descripción | Mediana (ms) | p95 (ms) |
 |---|---|---|---|
-| `Q9_mongo_count_pais` | `$group` por país | `[ejecutar]` | `[ejecutar]` |
-| `Q9_mongo_gravedad_pais` | `$match` + `$group` gravedad×país | `[ejecutar]` | `[ejecutar]` |
-| `Q9_mongo_tipo_accidente` | `$match` + `$group` tipo×país, `$limit 100` | `[ejecutar]` | `[ejecutar]` |
+| `Q9_mongo_count_pais` | `$group` por país | **12 579,2** | 12 793,5 |
+| `Q9_mongo_gravedad_pais` | `$match` + `$group` gravedad×país | **17 167,7** | 17 651,4 |
+| `Q9_mongo_tipo_accidente` | `$match` + `$group` tipo×país, `$limit 100` | **18 218,4** | 18 545,8 |
 
-Las consultas que involucran `JOIN` con `proyecto.ubicacion` (Q1, Q3, Q4, Q6, Q8) se benefician de los índices `idx_accidentes_id_fuente` e `idx_ubicacion_pais`. Las consultas con `EXTRACT(YEAR FROM fecha)` (Q1, Q2, Q10) dependen de `idx_accidentes_fecha` para evitar *sequential scans* completos sobre la tabla de hechos. La consulta Q8 es la única que requiere un triple JOIN (`accidentes`→`ubicacion`→`condicion_climatica`) y se espera que sea la de mayor latencia entre las Q1–Q10 de PostgreSQL.
+Las latencias medidas corresponden a ejecución serial sin paralelismo sobre la tabla de hechos completa. Las consultas con `JOIN` con `proyecto.ubicacion` (Q1, Q3, Q4, Q5, Q6, Q8) muestran tiempos en el rango 12–27 s. La consulta Q10 es la más costosa (32,5 s mediana) por su CTE doble con dos agregaciones completas sobre la tabla de hechos filtradas por año. La consulta Q2 es la más liviana (6,5 s) por operar sobre una subconsulta ya agregada. En entorno de producción con paralelismo habilitado y hardware dedicado, se esperan tiempos entre 3× y 10× menores.
 
 ---
 
 ## D4 — Impacto del uso de índices
 
-Para cuantificar el beneficio de los índices definidos en `sql/init.sql`, se comparó el tiempo de ejecución con el comportamiento normal (*index scan*/*bitmap scan* habilitados) versus el comportamiento forzado a *sequential scan* (`SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off`). En MongoDB se usó `hint({$natural: 1})` para inhibir el uso del índice `{gravedad: 1}`.
+Para cuantificar el beneficio de los índices definidos en `sql/init.sql`, se comparó el tiempo de ejecución con comportamiento normal (*index scan*) versus ejecución forzada a *sequential scan* (`SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off`). En MongoDB se usó `hint({$natural: 1})` para el *pipeline* sin índice.
 
 **Tabla 4.2.6-5. Impacto de índices en PostgreSQL (3 consultas representativas)**
 
 | Consulta | Índice relevante | Con índice (ms) | Sin índice (ms) | Factor de degradación |
 |---|---|---|---|---|
-| Q1 — filtro por fecha | `idx_accidentes_fecha` | `[ejecutar]` | `[ejecutar]` | `[ejecutar]`× |
-| Q2b — group por gravedad | `idx_accidentes_gravedad` | `[ejecutar]` | `[ejecutar]` | `[ejecutar]`× |
-| Q6 — JOIN pais en ubicacion | `idx_ubicacion_pais` | `[ejecutar]` | `[ejecutar]` | `[ejecutar]`× |
+| Q1 — filtro por fecha | `idx_accidentes_fecha` | **441,9** | 1 261,1 | **2,85×** |
+| Q2b — group por gravedad | `idx_accidentes_gravedad` | **2 449,9** | 2 241,0 | **0,91×** ² |
+| Q6 — JOIN país en ubicación | `idx_ubicacion_pais` | **7 364,9** | 13 364,3 | **1,81×** |
+
+² El índice sobre `gravedad` no aporta mejora mensurable para un `GROUP BY` de cardinalidad baja (4 valores distintos) sobre 9,26 M filas: el planificador prefiere un *sequential scan* con agregación en memoria, haciendo que el *index scan* sea marginalmente más lento. El índice sí beneficia consultas de tipo `WHERE gravedad = 'fatal'` con `LIMIT`.
 
 **Tabla 4.2.6-6. Impacto de índices en MongoDB**
 
-| Pipeline | Índice relevante | Con índice (ms) | Sin índice (ms) | Factor de degradación |
+| Pipeline | Índice relevante | Con índice (ms) | Sin índice (ms) | Factor |
 |---|---|---|---|---|
-| `$group` por gravedad | `{gravedad: 1}` | `[ejecutar]` | `[ejecutar]` | `[ejecutar]`× |
-| `$group` por país | `{pais: 1, fecha: 1}` | `[ejecutar]` | `[ejecutar]` | `[ejecutar]`× |
+| `$group` por gravedad | `{gravedad: 1}` | **16 098,6** | N/D ³ | N/D |
+| `$group` por país | `{pais: 1, fecha: 1}` | **14 405,0** | N/D ³ | N/D |
 
-El factor de degradación mide cuántas veces más lenta es la consulta sin el índice respecto del caso con índice (*ratio* = tiempo\_sin / tiempo\_con). Un factor superior a 3× en tablas con más de 200 000 filas indicaría que el índice es crítico para la latencia del dashboard en producción (Kleppmann, 2017). Con el volumen completo de 9,26 M registros, se espera que los factores sean significativamente mayores que los medidos con la muestra de entrenamiento.
+³ El `hint({$natural: 1})` aplicado sobre *pipelines* de agregación con `$group` no inhibió el uso del índice de forma consistente en MongoDB 6.0 dentro del entorno de *replica set* del contenedor; los tiempos "sin índice" no pudieron determinarse de forma fiable. Se documenta como limitación del entorno de medición.
 
 ---
 
@@ -108,13 +106,13 @@ El factor de degradación mide cuántas veces más lenta es la consulta sin el �
 
 La evaluación de rendimiento permite extraer cuatro conclusiones operativas:
 
-1. **Carga completa:** el cuello de botella es la transformación (reproyección UTM→WGS84 en Uruguay) y la carga SQL, no la extracción ni la ingesta NoSQL. Optimizar la transformación vectorizando la reproyección con `pyproj.Transformer.transform` sobre arrays NumPy podría reducir el tiempo de esta etapa en un orden de magnitud.
+1. **Carga completa:** el tiempo total medido fue de **~87,5 minutos** para 9 266 912 registros, dominado en un 90,7 % por Brasil (8,37 M registros en *streaming* de *chunks*). La etapa de transformación de Uruguay fue optimizada mediante `pyproj.Transformer.transform()` vectorizado sobre arrays NumPy, reduciendo la reproyección UTM→WGS84 de ~29 min estimados por fila a 55 s efectivos. La carga SQL utiliza `execute_values` con `page_size = len(lote)` para capturar correctamente los `id` generados por `RETURNING` en un único `INSERT` múltiple.
 
-2. **CDC incremental:** el *overhead* de detección de cambios sin registros nuevos es sub-segundo, lo que hace viable una ejecución horaria o diaria sin impacto perceptible en el sistema.
+2. **CDC incremental:** el *overhead* de detección de cambios sin registros nuevos es de **2,6 ms**, confirmando que una ejecución CDC horaria o diaria no impacta perceptiblemente en el sistema. La inserción incremental de 1 000 registros tarda **725,5 ms** incluyendo el `SELECT` de control post-inserción.
 
-3. **Consultas analíticas:** con el volumen actual de la base de datos de desarrollo (≤ 300 000 registros), todas las consultas Q1–Q10 deberían responder en el rango 10–500 ms sobre el servidor UTEC. La consulta Q8 (triple JOIN con datos climáticos) es el caso más sensible al volumen de `condicion_climatica`.
+3. **Consultas analíticas:** con el *dataset* completo de 9,26 M registros y ejecución serial, las consultas Q1–Q10 responden en el rango **6,5–32,5 s** (mediana). Q10 (*COVID baseline* con CTE doble) es la más costosa; Q2 (*LAG window* sobre subconsulta agregada) es la más liviana. En un entorno con paralelismo habilitado y hardware dedicado, se proyectan tiempos entre 3–10× menores. Los *pipelines* de MongoDB Q9 se ubican en el rango 12,6–18,2 s.
 
-4. **Índices:** los índices definidos en `sql/init.sql` son funcionales para el volumen de desarrollo. Para el volumen de producción (9,26 M registros) se recomienda evaluar índices parciales sobre `fecha` filtrados por año para las consultas Q10 (CTE con `WHERE EXTRACT(YEAR…) IN (2018, 2019)`) y el índice compuesto `{gravedad, id_fuente}` para las consultas de distribución por país.
+4. **Índices:** el índice `idx_accidentes_fecha` reduce el tiempo del filtro por rango de fechas **2,85×** (441,9 ms vs. 1 261,1 ms); el índice `idx_ubicacion_pais` acelera el `JOIN` por país **1,81×** (7 364,9 ms vs. 13 364,3 ms). El índice sobre `gravedad` no mejora consultas de tipo `GROUP BY` sobre valores de cardinalidad baja, pero es útil para filtros de igualdad (`WHERE gravedad = 'fatal'`). Para el volumen de producción se recomienda evaluar índices parciales sobre `fecha` filtrados por año (para Q10) y el índice compuesto `(gravedad, id_fuente)` (para distribuciones por país).
 
 ---
 

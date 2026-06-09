@@ -29,7 +29,8 @@ PG_USER = os.getenv("PG_USER", "dashboard_user")
 PG_PASS = os.getenv("PG_PASSWORD")
 PG_DB   = os.getenv("PG_DB", "siniestros_db")
 DB_CONFIG = {"host": PG_HOST, "port": int(PG_PORT),
-             "user": PG_USER, "password": PG_PASS, "dbname": PG_DB}
+             "user": PG_USER, "password": PG_PASS, "dbname": PG_DB,
+             "options": "-c max_parallel_workers_per_gather=0"}
 
 MONGO_URI = os.getenv("MONGO_URI")
 MONGO_DB  = os.getenv("MONGO_DB", "siniestros_nosql")
