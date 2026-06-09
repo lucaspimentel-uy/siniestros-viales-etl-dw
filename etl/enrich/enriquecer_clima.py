@@ -67,10 +67,6 @@ def procesar_respuesta(datos, hora, lat, lon, fecha, pais):
     i = tiempos.index(target)
     h = datos['hourly']
     codigo = h['weather_code'][i]
-    flag = 1 if codigo in [10, 45, 48] else 0
-    if codigo == 10:   alerta = 'Precaución: Neblina'
-    elif codigo in [45,48]: alerta = 'Peligro: Niebla densa'
-    else:              alerta = 'Visibilidad Normal'
     return {
         'latitud':          round(lat, 2),
         'longitud':         round(lon, 2),
@@ -81,9 +77,6 @@ def procesar_respuesta(datos, hora, lat, lon, fecha, pais):
         'velocidad_viento_kmh': h['wind_speed_10m'][i],
         'codigo_wmo':       codigo,
         'estado_climatico': WMO_TRADUCCION.get(codigo, 'Desconocido'),
-        'flag_visibilidad': flag,
-        'alerta_vial':      alerta,
-        'pais':             pais,
     }
 
 def guardar_clima(conn, datos_clima):
@@ -92,17 +85,15 @@ def guardar_clima(conn, datos_clima):
     cur.execute("""
         INSERT INTO proyecto.condicion_climatica
             (latitud, longitud, fecha, hora, temperatura_c, precipitacion_mm,
-             velocidad_viento_kmh, codigo_wmo, estado_climatico,
-             flag_visibilidad, alerta_vial, pais, timestamp_consulta)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
+             velocidad_viento_kmh, codigo_wmo, estado_climatico, timestamp_consulta)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
         RETURNING id_clima
     """, (
-        datos_clima['latitud'], datos_clima['longitud'],
-        datos_clima['fecha'],   datos_clima['hora'],
-        datos_clima['temperatura_c'], datos_clima['precipitacion_mm'],
+        datos_clima['latitud'],           datos_clima['longitud'],
+        datos_clima['fecha'],             datos_clima['hora'],
+        datos_clima['temperatura_c'],     datos_clima['precipitacion_mm'],
         datos_clima['velocidad_viento_kmh'], datos_clima['codigo_wmo'],
-        datos_clima['estado_climatico'], datos_clima['flag_visibilidad'],
-        datos_clima['alerta_vial'], datos_clima['pais']
+        datos_clima['estado_climatico'],
     ))
     id_clima = cur.fetchone()[0]
     conn.commit()
