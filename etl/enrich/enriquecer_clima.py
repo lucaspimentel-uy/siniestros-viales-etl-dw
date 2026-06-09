@@ -131,6 +131,9 @@ def actualizar_accidentes(conn, lat, lon, fecha, hora, id_clima):
 def enriquecer_pais(pais, max_combinaciones=None):
     """Enriquece todos los accidentes de un país con datos climáticos."""
     conn = psycopg2.connect(**DB_CONFIG)
+    # Deshabilitar parallel workers — evita ENOSPC en /dev/shm del contenedor Docker
+    conn.cursor().execute("SET max_parallel_workers_per_gather = 0")
+    conn.commit()
 
     # Obtener combinaciones únicas lat/lon/fecha/hora
     sql = """
@@ -205,11 +208,9 @@ def ejecutar_enriquecimiento():
     print("🌤️  INICIANDO ENRIQUECIMIENTO CLIMÁTICO")
     print("="*50)
 
-    # Brasil y España primero (pocas combinaciones)
-    enriquecer_pais('Brasil')
-    enriquecer_pais('España')
-
-    # Uruguay: limitamos a 2000 combinaciones más frecuentes
+    # Límite de 2000 combinaciones más frecuentes por país — rate limit de Open-Meteo
+    enriquecer_pais('Brasil',  max_combinaciones=2000)
+    enriquecer_pais('España',  max_combinaciones=2000)
     enriquecer_pais('Uruguay', max_combinaciones=2000)
 
     # Resumen final
