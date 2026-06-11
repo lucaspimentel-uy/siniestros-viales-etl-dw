@@ -29,3 +29,11 @@ backups/
 *.dump
 *.gz
 *.archive
+ 
+# Claude Code / tooling local 
+.claude/ 
+*.local.json 
+
+# Claude Code / tooling local
+.claude/
+*.local.json
