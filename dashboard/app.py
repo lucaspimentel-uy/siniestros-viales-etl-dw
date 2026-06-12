@@ -9,7 +9,8 @@ import os
 import pandas as pd
 import streamlit as st
 from pymongo import MongoClient
-import psycopg2
+from urllib.parse import quote_plus
+from sqlalchemy import create_engine, text
 from dotenv import load_dotenv
 
 # Cargar .env desde la raíz del proyecto o desde /app/config/.env (servidor)
@@ -28,9 +29,6 @@ PG_PORT = os.getenv("PG_PORT", "5432")
 PG_USER = os.getenv("PG_USER", "dashboard_user")
 PG_PASS = os.getenv("PG_PASSWORD")
 PG_DB   = os.getenv("PG_DB", "siniestros_db")
-DB_CONFIG = {"host": PG_HOST, "port": int(PG_PORT),
-             "user": PG_USER, "password": PG_PASS, "dbname": PG_DB,
-             "options": "-c max_parallel_workers_per_gather=0"}
 
 MONGO_URI = os.getenv("MONGO_URI")
 MONGO_DB  = os.getenv("MONGO_DB", "siniestros_nosql")
@@ -42,12 +40,23 @@ COLORES    = ["#C00000", "#ED7D31", "#FFD700", "#70AD47"]  # fatal/grave/leve/so
 
 st.set_page_config(page_title="Siniestros Viales — Grupo 04", page_icon="🚗", layout="wide")
 
+# ── Conexión PostgreSQL ──────────────────────────────────────────────────
+# Engine SQLAlchemy (con pool): elimina el UserWarning de pandas por usar una
+# conexión psycopg2 cruda y mantiene max_parallel_workers_per_gather=0 por la
+# restricción de /dev/shm del entorno Docker (ver §4.2.6).
+@st.cache_resource
+def get_engine():
+    url = (f"postgresql+psycopg2://{PG_USER}:{quote_plus(PG_PASS or '')}"
+           f"@{PG_HOST}:{PG_PORT}/{PG_DB}")
+    return create_engine(
+        url, pool_pre_ping=True,
+        connect_args={"options": "-c max_parallel_workers_per_gather=0"},
+    )
+
 # ── Helpers ────────────────────────────────────────────────────────────────
 def query(sql, params=None):
-    conn = psycopg2.connect(**DB_CONFIG)
-    df = pd.read_sql(sql, conn, params=params)
-    conn.close()
-    return df
+    with get_engine().connect() as conn:
+        return pd.read_sql(text(sql), conn, params=params or {})
 
 def tasa(df, col, nuevo):
     if "pais" in df.columns:
@@ -123,9 +132,11 @@ if pagina == "🏠 Resumen General":
             st.bar_chart(df.set_index("pais")["fatales_100k"])
 
         st.subheader("Distribución % por gravedad y país")
+        # 3 columnas → 3 colores (fatal / grave+leve / solo_danos). Antes se pasaban
+        # los 4 colores de COLORES y Streamlit lanzaba StreamlitAPIException.
         st.bar_chart(
             df.set_index("pais")[["pct_fatal", "pct_con_victimas", "pct_sin_victimas"]],
-            color=COLORES
+            color=["#C00000", "#ED7D31", "#70AD47"]
         )
 
         st.divider()
@@ -207,44 +218,8 @@ elif pagina == "📈 Evolución Temporal":
             lambda r: round(r["total"] / totales_p[r["pais"]] * 100, 2), axis=1)
         st.line_chart(df_mes.pivot(index="mes", columns="pais", values="pct").fillna(0))
         st.caption("Eje Y: % del total anual de siniestros por país")
-        st.divider()
-
-        st.markdown("> ❓ **Impacto Pandemia:** Índice de disrupción (2020 vs Promedio 2018-2019)")
-        df_pandemia = query("""
-            WITH base AS (
-                SELECT u.pais, COUNT(*)::numeric AS siniestros_base
-                FROM proyecto.accidentes a JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-                WHERE EXTRACT(YEAR FROM a.fecha) IN (2018, 2019)
-                GROUP BY u.pais
-            ),
-            pandemia AS (
-                SELECT u.pais, COUNT(*)::numeric AS siniestros_2020
-                FROM proyecto.accidentes a JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-                WHERE EXTRACT(YEAR FROM a.fecha) = 2020
-                GROUP BY u.pais
-            )
-            SELECT b.pais,
-                   ROUND(((p.siniestros_2020 / (b.siniestros_base / 2)) - 1) * 100, 2) AS indice_disrupcion_pct
-            FROM base b JOIN pandemia p ON b.pais = p.pais
-            ORDER BY indice_disrupcion_pct;
-        """)
-
-        # KPIs numéricos por país
-        st.subheader("Índice de Disrupción por País")
-        kpi_cols = st.columns(len(df_pandemia))
-        for idx, row in df_pandemia.iterrows():
-            kpi_cols[idx].metric(label=row['pais'], value=f"{row['indice_disrupcion_pct']}%")
-
-        st.write("") # Espaciador visual
-
-        c1, c2 = st.columns(2)
-        with c1:
-            st.subheader("Variación durante pandemia (%)")
-            # Gráfico de barras horizontal
-            st.bar_chart(df_pandemia.set_index("pais")["indice_disrupcion_pct"])
-        with c2:
-            st.dataframe(df_pandemia.rename(columns={"pais": "País", "indice_disrupcion_pct": "Índice Disrupción (%)"}),
-                         use_container_width=True, hide_index=True)
+        st.info("El **índice de disrupción COVID-19** (baseline 2018–2019) se analiza "
+                "en detalle en la página **🦠 Impacto COVID-19**.")
 
     except Exception as e:
         st.error("Error cargando datos.")
@@ -354,7 +329,7 @@ elif pagina == "⚠️ Distribución de Gravedad":
             FROM proyecto.accidentes a
             JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
             WHERE a.hora IS NOT NULL
-            GROUP BY u.pais, hora ORDER BY u.pais, hora
+            GROUP BY u.pais, EXTRACT(HOUR FROM a.hora) ORDER BY u.pais, hora
         """)
         pais_sel = st.selectbox("País", ["Uruguay","Brasil","España"], key="pais_hora")
         df_h = df_hora[df_hora["pais"] == pais_sel].copy()
@@ -389,9 +364,10 @@ elif pagina == "⚠️ Distribución de Gravedad":
                 index="dia", columns="pais", values="pct_total", aggfunc="sum").fillna(0))
         with c2:
             st.subheader("% fatales por día y país")
+            # Gráfico descompuesto por país (3 columnas): no se fuerza un único
+            # color (antes color=["#C00000"] rompía con 3 columnas → 1 color).
             st.bar_chart(df_dia.pivot_table(
-                index="dia", columns="pais", values="pct_fatal", aggfunc="mean").fillna(0),
-                color=["#C00000"])
+                index="dia", columns="pais", values="pct_fatal", aggfunc="mean").fillna(0))
 
     except Exception as e:
         st.error("Error cargando datos.")
@@ -424,7 +400,7 @@ elif pagina == "🗺️ Distribución Geográfica":
                          /NULLIF(COUNT(*),0),2) AS pct_fatal
             FROM proyecto.accidentes a
             JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE u.pais = %(pais)s AND u.region IS NOT NULL
+            WHERE u.pais = :pais AND u.region IS NOT NULL
             GROUP BY u.region ORDER BY total DESC LIMIT 20
         """, params={"pais": pais_geo})
 
@@ -453,11 +429,12 @@ elif pagina == "🗺️ Distribución Geográfica":
             SELECT a.latitud, a.longitud, a.gravedad
             FROM proyecto.accidentes a
             JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE u.pais = %(pais)s
-              AND EXTRACT(YEAR FROM a.fecha) = %(anio)s
+            WHERE u.pais = :pais
+              AND EXTRACT(YEAR FROM a.fecha) = :anio
               AND a.latitud IS NOT NULL AND a.longitud IS NOT NULL
               AND a.latitud BETWEEN -60 AND 60
               AND a.longitud BETWEEN -90 AND 20
+            LIMIT 50000
         """, params={"pais": pais_geo, "anio": anio_geo})
 
         st.caption(f"Mostrando {len(df_mapa):,} siniestros de {pais_geo} en {anio_geo}")
@@ -536,7 +513,7 @@ elif pagina == "🌤️ Análisis Climático":
             FROM proyecto.accidentes a
             JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
             JOIN proyecto.condicion_climatica c ON a.id_clima = c.id_clima
-            WHERE u.pais = %(pais)s
+            WHERE u.pais = :pais
             GROUP BY c.estado_climatico ORDER BY total DESC LIMIT 10
         """, params={"pais": pais_clima})
         c1, c2 = st.columns(2)
