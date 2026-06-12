@@ -916,12 +916,18 @@ elif pagina == "🗄️ Consulta MongoDB":
         db  = get_mongo()[MONGO_DB]
         col = db["accidentes"]
 
-        # ── Estado del índice 2dsphere ─────────────────────────────────────
-        idx_info = col.index_information()
-        tiene_2dsphere = any(
-            any(v == "2dsphere" for _, v in spec.get("key", []))
-            for spec in idx_info.values()
-        )
+        # ── Usabilidad REAL del índice 2dsphere ────────────────────────────
+        # En este entorno el índice figura en getIndexes() pero el planner no lo
+        # usa (ver changelog §Q9). Se prueba con un $near acotado en lugar de
+        # confiar en el catálogo: así no se muestra "Activo" falsamente ni se
+        # lanza un count completo (collscan de 9,26 M) sobre un índice inservible.
+        try:
+            list(col.find({"ubicacion.coordenadas": {"$near": {
+                "$geometry": {"type": "Point", "coordinates": [-56.1882, -34.9011]},
+                "$maxDistance": 100}}}).limit(1))
+            geo_usable = True
+        except Exception:
+            geo_usable = False
 
         # ── Cobertura por país en una sola agregación (evita 6 collscans) ──
         cov_res = mongo_agg("accidentes", [
@@ -938,11 +944,12 @@ elif pagina == "🗄️ Consulta MongoDB":
         k1.metric("Documentos (NoSQL)", f"{total_mongo:,}")
         k2.metric("Con coordenadas GeoJSON", f"{con_coords:,}",
                   f"{con_coords/total_mongo*100:.1f}% del total")
-        k3.metric("Índice 2dsphere", "Activo ✅" if tiene_2dsphere else "Ausente ⚠️")
-        if not tiene_2dsphere:
-            st.warning("El índice **2dsphere** no está creado sobre la colección: `$geoWithin` "
-                       "funciona por *collection scan* (más lento) y `$geoNear`/`$near` no está "
-                       "disponible. Crearlo habilita la consulta de cercanía y acelera el resto.")
+        k3.metric("Índice 2dsphere", "Operativo ✅" if geo_usable else "No utilizable ⚠️")
+        if not geo_usable:
+            st.warning("El índice **2dsphere** existe en el catálogo pero el planificador no lo "
+                       "utiliza en este entorno: `$geoWithin` opera por *collection scan* (resultados "
+                       "correctos, sólo más lento) y `$geoNear`/`$near` no está disponible. "
+                       "Detalle en el changelog del dashboard (§Q9).")
         st.divider()
 
         # ── Q9 · consulta geoespacial $geoWithin sobre área metropolitana ──
@@ -972,7 +979,7 @@ elif pagina == "🗄️ Consulta MongoDB":
             campos = {"ubicacion.coordenadas": 1, "gravedad": 1, "_id": 0}
             docs = list(col.find(geo_filter, campos).limit(5000))
             # Conteo exacto sólo con índice (sin él, un count completo escanea 9,26 M).
-            n_exacto = col.count_documents(geo_filter) if tiene_2dsphere else None
+            n_exacto = col.count_documents(geo_filter) if geo_usable else None
 
         if n_exacto is not None:
             st.success(f"**{n_exacto:,}** siniestros dentro de {radio_km} km de {metro} "
@@ -1005,7 +1012,7 @@ elif pagina == "🗄️ Consulta MongoDB":
             st.info("Sin coordenadas en el radio: ampliá el radio o probá otra área.")
 
         # ── $geoNear (cercanía) — requiere índice 2dsphere utilizable ──────
-        if tiene_2dsphere:
+        if geo_usable:
             st.divider()
             st.subheader("🎯 Siniestros más cercanos al centro · `$geoNear`")
             near_pipe = [
