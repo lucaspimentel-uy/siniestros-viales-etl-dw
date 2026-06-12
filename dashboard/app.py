@@ -100,6 +100,10 @@ with st.sidebar:
         "🗄️ Consulta MongoDB",
     ])
     st.divider()
+    # Feedback del filtro de país persistente: las páginas de detalle comparten el
+    # widget key "pais_sel", por lo que la selección se mantiene al cambiar de página.
+    if st.session_state.get("pais_sel"):
+        st.caption(f"🌎 País (detalle): **{st.session_state['pais_sel']}** · persiste entre páginas")
     st.markdown("🇺🇾 UNASEV · 🇧🇷 RENAEST · 🇪🇸 DGT")
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -172,6 +176,11 @@ if pagina == "🏠 Resumen General":
             "pct_con_victimas":"% grave+leve","pct_sin_victimas":"% solo_danos",
             "siniestros_100k":"Siniestros/100k","fatales_100k":"Fatales/100k"
         }), use_container_width=True, hide_index=True)
+
+        st.caption("**Fuente:** UNASEV (UY) · RENAEST (BR) · DGT (ES), 2018–2025. "
+                   "**Limitación:** Brasil concentra ~89 % del volumen, por eso la comparación es "
+                   "siempre por **tasas/100k hab. y proporciones intra-país**, nunca por volúmenes "
+                   "absolutos agregados.")
 
     except Exception as e:
         st.error("Error cargando datos.")
@@ -327,6 +336,8 @@ elif pagina == "⚠️ Distribución de Gravedad":
         st.bar_chart(df_piv[cols_ord], color=COLORES[:len(cols_ord)])
         st.caption("Eje Y: % sobre el total de siniestros por país")
         st.dataframe(df_piv[cols_ord].round(2), use_container_width=True)
+        st.warning("**Limitación BR:** RENAEST no distingue heridos graves de leves → la categoría "
+                   "`grave` es siempre NULL para Brasil; su `leve` sobreestima `{grave ∪ leve}` (§4.3.2).")
         st.divider()
 
         st.markdown("> ❓ **Q3:** % de siniestros fatales por franja horaria")
@@ -336,7 +347,7 @@ elif pagina == "⚠️ Distribución de Gravedad":
             FROM proyecto.mv_acc_hora_pais
             ORDER BY pais, hora
         """)
-        pais_sel = st.selectbox("País", ["Uruguay","Brasil","España"], key="pais_hora")
+        pais_sel = st.selectbox("País", ["Uruguay","Brasil","España"], key="pais_sel")
         df_h = df_hora[df_hora["pais"] == pais_sel].copy()
         df_h["pct_total"] = (df_h["total"] / df_h["total"].sum() * 100).round(2)
         c1, c2 = st.columns(2)
@@ -413,7 +424,7 @@ elif pagina == "🚗 Tipos de Siniestro":
 
         c1, c2 = st.columns([1, 3])
         with c1:
-            pais_t = st.selectbox("País", ["Uruguay", "Brasil", "España"], key="pais_tipo_q7")
+            pais_t = st.selectbox("País", ["Uruguay", "Brasil", "España"], key="pais_sel")
             top_n  = st.slider("Top N", 5, 15, 10, key="topn_tipo_q7")
 
         d = df_tipo[df_tipo["pais"] == pais_t].copy()
@@ -483,7 +494,7 @@ elif pagina == "🗺️ Distribución Geográfica":
         st.markdown("> ❓ **Q6:** Top regiones con más siniestros fatales")
         col1, col2 = st.columns([2, 1])
         with col1:
-            pais_geo = st.selectbox("País", ["Uruguay", "Brasil", "España"])
+            pais_geo = st.selectbox("País", ["Uruguay", "Brasil", "España"], key="pais_sel")
         with col2:
             anio_geo = st.selectbox("Año", list(range(2025, 2017, -1)))
 
@@ -551,6 +562,10 @@ elif pagina == "🗺️ Distribución Geográfica":
             map_style="road",
         ))
         st.markdown("**Leyenda:** 🔴 fatal  🟠 grave  🟡 leve  🟢 solo_danos  🔵 Sin datos")
+        st.caption("**Fuente:** UNASEV · RENAEST · DGT. **Limitación:** cobertura geoespacial = "
+                   "33,0 % de los registros con coordenadas válidas (UY 100 % · BR 33,8 % · ES 0 %); "
+                   "España no tiene coordenadas directas (centroides de provincia). El mapa muestra "
+                   "una muestra de hasta 50.000 puntos por país-año.")
 
     except Exception as e:
         st.error("Error cargando mapa.")
@@ -589,7 +604,7 @@ elif pagina == "🌤️ Análisis Climático":
             index="pais", columns="condicion", values="pct_fatal").fillna(0))
         st.divider()
 
-        pais_clima = st.selectbox("País", ["España","Brasil","Uruguay"], key="pais_clima")
+        pais_clima = st.selectbox("País", ["Uruguay","Brasil","España"], key="pais_sel")
         df_est = query("""
             SELECT estado_climatico, total,
                    ROUND(total*100.0/SUM(total) OVER(),2) AS pct_siniestros,
@@ -762,7 +777,7 @@ elif pagina == "🦠 Impacto COVID-19":
         PERIODO_ORDER = ["Pre-COVID", "Durante COVID", "Post-COVID"]
         COLOR_GRAV = {"fatal": "#C00000", "grave": "#ED7D31", "leve": "#FFD700", "solo_danos": "#70AD47"}
 
-        pais_q10 = st.selectbox("País", ["Uruguay", "Brasil", "España"], key="pais_q10")
+        pais_q10 = st.selectbox("País", ["Uruguay", "Brasil", "España"], key="pais_sel")
         df_gp = df_grav[df_grav["pais"] == pais_q10].copy()
 
         fig3 = go.Figure()
@@ -1027,7 +1042,7 @@ elif pagina == "🗄️ Consulta MongoDB":
         if res_grav:
             df_g = pd.DataFrame([{"pais": r["_id"]["pais"], "gravedad": r["_id"]["gravedad"],
                                   "total": r["total"]} for r in res_grav])
-            pais_m = st.selectbox("País", sorted(df_g["pais"].dropna().unique()), key="pais_grav_mongo")
+            pais_m = st.selectbox("País", ["Uruguay", "Brasil", "España"], key="pais_sel")
             df_gf = df_g[df_g["pais"] == pais_m].copy()
             df_gf["pct"] = (df_gf["total"] / df_gf["total"].sum() * 100).round(2)
             orden = [g for g in GRAVEDADES if g in set(df_gf["gravedad"])]
