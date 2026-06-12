@@ -83,6 +83,7 @@ with st.sidebar:
         "🗺️ Distribución Geográfica",
         "🌤️ Análisis Climático",
         "🦠 Impacto COVID-19",
+        "🍷 Indicador WHO — Alcohol",
         "🗄️ Consulta MongoDB",
     ])
     st.divider()
@@ -810,6 +811,104 @@ elif pagina == "🦠 Impacto COVID-19":
         st.exception(e)
 
 # ══════════════════════════════════════════════════════════════════════════
+# PÁGINA — INDICADOR MACRO WHO · ALCOHOL PER CÁPITA
+# ══════════════════════════════════════════════════════════════════════════
+elif pagina == "🍷 Indicador WHO — Alcohol":
+    import plotly.graph_objects as go
+
+    st.title("🍷 Indicador macro — Consumo de alcohol per cápita (WHO)")
+    st.markdown("> Cruce del indicador **WHO/GHO SA_0000001688** (litros de alcohol puro per "
+                "cápita/año, población ≥15) con la **tasa de fatalidad** vial por país-año.")
+    st.caption("JOIN semántico por país + año (sin FK directa). Cobertura WHO: 2018–2022.")
+    st.divider()
+
+    COLORES_PAIS = {"Uruguay": "#2E75B6", "Brasil": "#70AD47", "España": "#ED7D31"}
+
+    try:
+        with st.spinner("Cruzando siniestralidad con el indicador WHO…"):
+            df_who = query("""
+                SELECT u.pais, EXTRACT(YEAR FROM a.fecha)::int AS anio,
+                       COUNT(*) AS total,
+                       COUNT(*) FILTER (WHERE a.gravedad = 'fatal') AS fatales,
+                       ROUND(100.0 * COUNT(*) FILTER (WHERE a.gravedad = 'fatal')
+                             / NULLIF(COUNT(*), 0), 2) AS pct_fatal,
+                       iw.valor AS alcohol
+                FROM proyecto.accidentes a
+                JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
+                LEFT JOIN proyecto.indicador_who iw
+                    ON  iw.pais          = u.pais
+                    AND iw.anio          = EXTRACT(YEAR FROM a.fecha)::int
+                    AND iw.indicador_cod = 'SA_0000001688'
+                    AND iw.sexo          = 'TOTAL'
+                WHERE u.pais IN ('Uruguay', 'Brasil', 'España')
+                  AND EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2022
+                GROUP BY u.pais, EXTRACT(YEAR FROM a.fecha)::int, iw.valor
+                ORDER BY u.pais, anio
+            """)
+        df_who = df_who.dropna(subset=["alcohol"]).copy()
+        df_who["alcohol"] = df_who["alcohol"].astype(float)
+
+        # ── KPIs: consumo medio 2018–2022 por país ─────────────────────────
+        st.subheader("Consumo medio de alcohol per cápita 2018–2022")
+        kpis = df_who.groupby("pais")["alcohol"].mean().round(2)
+        cols = st.columns(len(kpis))
+        for col_, (p, v) in zip(cols, kpis.items()):
+            col_.metric(p, f"{v:.2f} L", help="Litros de alcohol puro per cápita/año (media 2018–2022)")
+        st.divider()
+
+        c1, c2 = st.columns(2)
+
+        # ── Serie temporal: alcohol per cápita por país ────────────────────
+        with c1:
+            st.subheader("Alcohol per cápita por país (2018–2022)")
+            fig_ts = go.Figure()
+            for p in ["Brasil", "España", "Uruguay"]:
+                d = df_who[df_who["pais"] == p]
+                fig_ts.add_trace(go.Scatter(
+                    x=d["anio"], y=d["alcohol"], mode="lines+markers", name=p,
+                    line=dict(color=COLORES_PAIS[p], width=2.5), marker=dict(size=8)))
+            fig_ts.update_layout(
+                xaxis_title="Año", yaxis_title="Litros per cápita/año",
+                legend_title="País", height=380,
+                xaxis=dict(tickmode="linear", dtick=1))
+            st.plotly_chart(fig_ts, use_container_width=True)
+
+        # ── Scatter: alcohol (X) vs % fatal (Y), punto por país-año ────────
+        with c2:
+            st.subheader("Alcohol per cápita vs. % de siniestros fatales")
+            fig_sc = go.Figure()
+            for p in ["Brasil", "España", "Uruguay"]:
+                d = df_who[df_who["pais"] == p]
+                fig_sc.add_trace(go.Scatter(
+                    x=d["alcohol"], y=d["pct_fatal"], mode="markers+text",
+                    name=p, text=d["anio"].astype(str), textposition="top center",
+                    textfont=dict(size=9),
+                    marker=dict(size=13, color=COLORES_PAIS[p], line=dict(width=1, color="white")),
+                    hovertemplate=(p + "<br>Año %{text}<br>Alcohol %{x:.2f} L"
+                                   "<br>%{y:.2f}% fatal<extra></extra>")))
+            fig_sc.update_layout(
+                xaxis_title="Alcohol per cápita (L/año)", yaxis_title="% siniestros fatales",
+                legend_title="País", height=380)
+            st.plotly_chart(fig_sc, use_container_width=True)
+
+        # ── Tabla de los 15 pares país-año ─────────────────────────────────
+        st.dataframe(
+            df_who[["pais", "anio", "total", "fatales", "pct_fatal", "alcohol"]].rename(columns={
+                "pais": "País", "anio": "Año", "total": "Siniestros", "fatales": "Fatales",
+                "pct_fatal": "% fatal", "alcohol": "Alcohol L/cápita"}),
+            use_container_width=True, hide_index=True)
+
+        # ── Caveat obligatorio (rúbrica) ───────────────────────────────────
+        st.caption("**Fuente:** WHO Global Health Observatory — indicador SA_0000001688 "
+                   "(alcohol total per cápita, ≥15 años). Cobertura 2018–2022 (sin 2023–2024).")
+        st.warning("**Correlación ecológica país-año, no inferencia causal individual.** "
+                   "Subconjunto reducido (15 pares país-año, 2018–2022).")
+
+    except Exception as e:
+        st.error("Error cargando el indicador WHO.")
+        st.exception(e)
+
+# ══════════════════════════════════════════════════════════════════════════
 # PÁGINA 8 — CONSULTA MONGODB
 # ══════════════════════════════════════════════════════════════════════════
 elif pagina == "🗄️ Consulta MongoDB":
@@ -916,25 +1015,34 @@ elif pagina == "🗄️ Consulta MongoDB":
         else:
             st.info("Sin coordenadas en el radio: ampliá el radio o probá otra área.")
 
-        # ── $geoNear (cercanía) — sólo con índice 2dsphere ─────────────────
+        # ── $geoNear (cercanía) — requiere índice 2dsphere utilizable ──────
         if tiene_2dsphere:
             st.divider()
             st.subheader("🎯 Siniestros más cercanos al centro · `$geoNear`")
             near_pipe = [
+                # MongoDB 6 removió el parámetro 'limit' interno de $geoNear:
+                # se usa una etapa $limit posterior.
                 {"$geoNear": {"near": {"type": "Point", "coordinates": center},
                               "distanceField": "dist_m", "spherical": True,
-                              "maxDistance": radio_km * 1000, "limit": 10}},
+                              "maxDistance": radio_km * 1000}},
+                {"$limit": 10},
                 {"$project": {"_id": 0, "fecha": 1, "gravedad": 1, "tipo_accidente": 1,
                               "dist_m": {"$round": ["$dist_m", 0]}}},
             ]
-            with st.spinner("Ejecutando $geoNear…"):
-                cercanos = list(col.aggregate(near_pipe))
-            if cercanos:
-                st.dataframe(pd.DataFrame(cercanos).rename(columns={
-                    "fecha": "Fecha", "gravedad": "Gravedad",
-                    "tipo_accidente": "Tipo", "dist_m": "Distancia (m)"}),
-                    use_container_width=True, hide_index=True)
-                st.caption("`$geoNear` ordena por distancia y **requiere** el índice 2dsphere.")
+            try:
+                with st.spinner("Ejecutando $geoNear…"):
+                    cercanos = list(col.aggregate(near_pipe))
+                if cercanos:
+                    st.dataframe(pd.DataFrame(cercanos).rename(columns={
+                        "fecha": "Fecha", "gravedad": "Gravedad",
+                        "tipo_accidente": "Tipo", "dist_m": "Distancia (m)"}),
+                        use_container_width=True, hide_index=True)
+                    st.caption("`$geoNear` ordena por distancia y **requiere** el índice 2dsphere.")
+                else:
+                    st.info("Sin siniestros dentro del radio para `$geoNear`.")
+            except Exception as ge:
+                st.warning("`$geoNear` no disponible en esta colección "
+                           f"({type(ge).__name__}). La consulta `$geoWithin` de arriba sí opera.")
 
         # ── Distribución de gravedad — agregación NoSQL nativa ─────────────
         st.divider()
