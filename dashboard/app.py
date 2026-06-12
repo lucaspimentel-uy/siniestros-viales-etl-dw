@@ -53,7 +53,20 @@ def get_engine():
         connect_args={"options": "-c max_parallel_workers_per_gather=0"},
     )
 
+# ── Conexión MongoDB (cliente reutilizable + agregaciones cacheadas) ───────
+@st.cache_resource
+def get_mongo():
+    return MongoClient(MONGO_URI, serverSelectionTimeoutMS=8000)
+
+@st.cache_data(ttl=3600, show_spinner="Agregando en MongoDB…")
+def mongo_agg(coll, pipeline):
+    return list(get_mongo()[MONGO_DB][coll].aggregate(pipeline))
+
 # ── Helpers ────────────────────────────────────────────────────────────────
+# Caché de 1 h sobre cada consulta: las Q tardan 15–42 s sin caché (§4.2.6), así
+# que la primera carga las ejecuta y las siguientes son instantáneas. show_spinner
+# da feedback de "cargando" en cada cache-miss sin tener que envolver cada llamada.
+@st.cache_data(ttl=3600, show_spinner="Consultando base de datos…")
 def query(sql, params=None):
     with get_engine().connect() as conn:
         return pd.read_sql(text(sql), conn, params=params or {})
@@ -100,13 +113,10 @@ if pagina == "🏠 Resumen General":
 
     try:
         df = query("""
-            SELECT u.pais, COUNT(*) AS total,
-                   COUNT(CASE WHEN a.gravedad = 'fatal' THEN 1 END) AS fatales,
-                   COUNT(CASE WHEN a.gravedad IN ('grave','leve') THEN 1 END) AS con_victimas,
-                   COUNT(CASE WHEN a.gravedad = 'solo_danos' THEN 1 END) AS sin_victimas
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            GROUP BY u.pais
+            SELECT pais, SUM(total) AS total, SUM(fatal) AS fatales,
+                   SUM(grave + leve) AS con_victimas, SUM(solo_danos) AS sin_victimas
+            FROM proyecto.mv_acc_anio_pais
+            GROUP BY pais
         """)
         df = tasa(df, "total",   "siniestros_100k")
         df = tasa(df, "fatales", "fatales_100k")
@@ -144,10 +154,12 @@ if pagina == "🏠 Resumen General":
         st.divider()
         st.subheader("Distribución global por gravedad (%)")
         df_grav = query("""
-            SELECT a.gravedad, COUNT(*) AS total
-            FROM proyecto.accidentes a
-            WHERE a.gravedad IS NOT NULL
-            GROUP BY a.gravedad ORDER BY total DESC
+            SELECT gravedad, total FROM (
+                SELECT 'fatal'      AS gravedad, SUM(fatal)      AS total FROM proyecto.mv_acc_anio_pais
+                UNION ALL SELECT 'grave',      SUM(grave)      FROM proyecto.mv_acc_anio_pais
+                UNION ALL SELECT 'leve',       SUM(leve)       FROM proyecto.mv_acc_anio_pais
+                UNION ALL SELECT 'solo_danos', SUM(solo_danos) FROM proyecto.mv_acc_anio_pais
+            ) g WHERE total > 0 ORDER BY total DESC
         """)
         df_grav["pct"] = (df_grav["total"] / df_grav["total"].sum() * 100).round(1)
         st.bar_chart(df_grav.set_index("gravedad")["pct"])
@@ -176,11 +188,10 @@ elif pagina == "📈 Evolución Temporal":
     try:
         st.markdown("> ❓ **Q1:** ¿Cómo evolucionó la tasa de siniestros por año y país?")
         df_evol = query("""
-            SELECT EXTRACT(YEAR FROM a.fecha)::int AS anio, u.pais, COUNT(*) AS total
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2025
-            GROUP BY anio, u.pais ORDER BY anio, u.pais
+            SELECT anio, pais, total
+            FROM proyecto.mv_acc_anio_pais
+            WHERE anio BETWEEN 2018 AND 2025
+            ORDER BY anio, pais
         """)
         df_evol["tasa_100k"] = df_evol.apply(
             lambda r: round(r["total"] / POBLACION.get(r["pais"], 1) * 100000, 2), axis=1)
@@ -193,9 +204,9 @@ elif pagina == "📈 Evolución Temporal":
                    ROUND((total - LAG(total) OVER (ORDER BY anio))*100.0
                          / NULLIF(LAG(total) OVER (ORDER BY anio), 0), 2) AS variacion_pct
             FROM (
-                SELECT EXTRACT(YEAR FROM fecha)::int AS anio, COUNT(*) AS total
-                FROM proyecto.accidentes
-                WHERE EXTRACT(YEAR FROM fecha) BETWEEN 2018 AND 2025
+                SELECT anio, SUM(total) AS total
+                FROM proyecto.mv_acc_anio_pais
+                WHERE anio BETWEEN 2018 AND 2025
                 GROUP BY anio
             ) t ORDER BY anio
         """)
@@ -210,10 +221,9 @@ elif pagina == "📈 Evolución Temporal":
 
         st.markdown("> ❓ **Q5:** Estacionalidad mensual (% del total anual por país)")
         df_mes = query("""
-            SELECT EXTRACT(MONTH FROM a.fecha)::int AS mes, u.pais, COUNT(*) AS total
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            GROUP BY mes, u.pais ORDER BY mes, u.pais
+            SELECT mes, pais, total
+            FROM proyecto.mv_acc_mes_pais
+            ORDER BY mes, pais
         """)
         totales_p = df_mes.groupby("pais")["total"].sum().to_dict()
         df_mes["pct"] = df_mes.apply(
@@ -238,13 +248,10 @@ elif pagina == "🌍 Comparativa por País":
     try:
         st.markdown("> ❓ **Q4:** ¿Qué país tiene mayor tasa de mortalidad vial?")
         df_mort = query("""
-            SELECT u.pais, COUNT(*) AS total,
-                   COUNT(CASE WHEN a.gravedad = 'fatal' THEN 1 END) AS fatales,
-                   ROUND(COUNT(CASE WHEN a.gravedad='fatal' THEN 1 END)*100.0
-                         /NULLIF(COUNT(*),0),3) AS pct_fatal
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            GROUP BY u.pais ORDER BY pct_fatal DESC
+            SELECT pais, SUM(total) AS total, SUM(fatal) AS fatales,
+                   ROUND(SUM(fatal)*100.0/NULLIF(SUM(total),0),3) AS pct_fatal
+            FROM proyecto.mv_acc_anio_pais
+            GROUP BY pais ORDER BY pct_fatal DESC
         """)
         df_mort = tasa(df_mort, "fatales", "fatales_100k")
         df_mort = tasa(df_mort, "total",   "siniestros_100k")
@@ -263,13 +270,11 @@ elif pagina == "🌍 Comparativa por País":
 
         st.markdown("> ❓ **Q2:** Evolución del % de fatales por año y país")
         df_anual = query("""
-            SELECT EXTRACT(YEAR FROM a.fecha)::int AS anio, u.pais,
-                   ROUND(COUNT(CASE WHEN a.gravedad='fatal' THEN 1 END)*100.0
-                         /NULLIF(COUNT(*),0),3) AS pct_fatal
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2025
-            GROUP BY anio, u.pais ORDER BY anio, u.pais
+            SELECT anio, pais,
+                   ROUND(fatal*100.0/NULLIF(total,0),3) AS pct_fatal
+            FROM proyecto.mv_acc_anio_pais
+            WHERE anio BETWEEN 2018 AND 2025
+            ORDER BY anio, pais
         """)
         st.line_chart(df_anual.pivot(index="anio", columns="pais", values="pct_fatal").fillna(0))
         st.caption("Eje Y: % fatales / total por año y país")
@@ -277,12 +282,9 @@ elif pagina == "🌍 Comparativa por País":
 
         st.markdown("> ❓ **Q4:** ¿En qué día de la semana ocurre el mayor % de siniestros?")
         df_dia = query("""
-            SELECT TO_CHAR(a.fecha,'Dy') AS dia,
-                   EXTRACT(DOW FROM a.fecha)::int AS num_dia,
-                   u.pais, COUNT(*) AS total
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            GROUP BY dia, num_dia, u.pais ORDER BY num_dia, u.pais
+            SELECT dia, num_dia, pais, total
+            FROM proyecto.mv_acc_dia_pais
+            ORDER BY num_dia, pais
         """)
         totales_p = df_dia.groupby("pais")["total"].sum().to_dict()
         df_dia["pct"] = df_dia.apply(
@@ -305,11 +307,17 @@ elif pagina == "⚠️ Distribución de Gravedad":
     try:
         st.markdown("> ❓ **Q2:** Distribución % de gravedad por país")
         df_res = query("""
-            SELECT u.pais, a.gravedad, COUNT(*) AS total
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE a.gravedad IS NOT NULL
-            GROUP BY u.pais, a.gravedad ORDER BY u.pais, total DESC
+            WITH p AS (
+                SELECT pais, SUM(fatal) AS fatal, SUM(grave) AS grave,
+                       SUM(leve) AS leve, SUM(solo_danos) AS solo_danos
+                FROM proyecto.mv_acc_anio_pais GROUP BY pais
+            )
+            SELECT pais, gravedad, total FROM (
+                SELECT pais, 'fatal'      AS gravedad, fatal      AS total FROM p
+                UNION ALL SELECT pais, 'grave',      grave      FROM p
+                UNION ALL SELECT pais, 'leve',       leve       FROM p
+                UNION ALL SELECT pais, 'solo_danos', solo_danos FROM p
+            ) x WHERE total > 0 ORDER BY pais, total DESC
         """)
         totales = df_res.groupby("pais")["total"].sum().to_dict()
         df_res["pct"] = df_res.apply(
@@ -323,15 +331,10 @@ elif pagina == "⚠️ Distribución de Gravedad":
 
         st.markdown("> ❓ **Q3:** % de siniestros fatales por franja horaria")
         df_hora = query("""
-            SELECT u.pais,
-                   EXTRACT(HOUR FROM a.hora)::int AS hora,
-                   COUNT(*) AS total,
-                   ROUND(COUNT(CASE WHEN a.gravedad='fatal' THEN 1 END)*100.0
-                         /NULLIF(COUNT(*),0),2) AS pct_fatal
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE a.hora IS NOT NULL
-            GROUP BY u.pais, EXTRACT(HOUR FROM a.hora) ORDER BY u.pais, hora
+            SELECT pais, hora, total,
+                   ROUND(fatal*100.0/NULLIF(total,0),2) AS pct_fatal
+            FROM proyecto.mv_acc_hora_pais
+            ORDER BY pais, hora
         """)
         pais_sel = st.selectbox("País", ["Uruguay","Brasil","España"], key="pais_hora")
         df_h = df_hora[df_hora["pais"] == pais_sel].copy()
@@ -347,14 +350,10 @@ elif pagina == "⚠️ Distribución de Gravedad":
 
         st.markdown("> ❓ **Q4:** % de siniestros y fatales por día de semana")
         df_dia = query("""
-            SELECT u.pais, TO_CHAR(a.fecha,'Dy') AS dia,
-                   EXTRACT(DOW FROM a.fecha)::int AS num_dia,
-                   COUNT(*) AS total,
-                   ROUND(COUNT(CASE WHEN a.gravedad='fatal' THEN 1 END)*100.0
-                         /NULLIF(COUNT(*),0),2) AS pct_fatal
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            GROUP BY u.pais, dia, num_dia ORDER BY u.pais, num_dia
+            SELECT pais, dia, num_dia, total,
+                   ROUND(fatal*100.0/NULLIF(total,0),2) AS pct_fatal
+            FROM proyecto.mv_acc_dia_pais
+            ORDER BY pais, num_dia
         """)
         totales_d = df_dia.groupby("pais")["total"].sum().to_dict()
         df_dia["pct_total"] = df_dia.apply(
@@ -407,13 +406,9 @@ elif pagina == "🚗 Tipos de Siniestro":
     try:
         with st.spinner("Agregando tipos de siniestro…"):
             df_tipo = query("""
-                SELECT u.pais, a.tipo_accidente, COUNT(*) AS total,
-                       ROUND(COUNT(*) FILTER (WHERE a.gravedad='fatal')*100.0
-                             /NULLIF(COUNT(*),0),2) AS pct_fatal
-                FROM proyecto.accidentes a
-                JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-                WHERE a.tipo_accidente IS NOT NULL
-                GROUP BY u.pais, a.tipo_accidente
+                SELECT pais, tipo_accidente, total,
+                       ROUND(fatal*100.0/NULLIF(total,0),2) AS pct_fatal
+                FROM proyecto.mv_acc_tipo_pais
             """)
 
         c1, c2 = st.columns([1, 3])
@@ -493,16 +488,12 @@ elif pagina == "🗺️ Distribución Geográfica":
             anio_geo = st.selectbox("Año", list(range(2025, 2017, -1)))
 
         df_region = query("""
-            SELECT u.region,
-                   COUNT(*) AS total,
-                   COUNT(CASE WHEN a.gravedad='fatal' THEN 1 END) AS fatales,
-                   ROUND(COUNT(*)*100.0 / SUM(COUNT(*)) OVER(), 2) AS pct_total,
-                   ROUND(COUNT(CASE WHEN a.gravedad='fatal' THEN 1 END)*100.0
-                         /NULLIF(COUNT(*),0),2) AS pct_fatal
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE u.pais = :pais AND u.region IS NOT NULL
-            GROUP BY u.region ORDER BY total DESC LIMIT 20
+            SELECT region, total, fatal AS fatales,
+                   ROUND(total*100.0 / SUM(total) OVER(), 2) AS pct_total,
+                   ROUND(fatal*100.0 / NULLIF(total,0), 2)   AS pct_fatal
+            FROM proyecto.mv_acc_region_pais
+            WHERE pais = :pais
+            ORDER BY total DESC LIMIT 20
         """, params={"pais": pais_geo})
 
         c1, c2 = st.columns(2)
@@ -575,12 +566,10 @@ elif pagina == "🌤️ Análisis Climático":
 
     try:
         df_cob = query("""
-            SELECT u.pais, COUNT(*) AS total,
-                   COUNT(a.id_clima) AS con_clima,
-                   ROUND(COUNT(a.id_clima)*100.0/COUNT(*),1) AS pct
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            GROUP BY u.pais ORDER BY u.pais
+            SELECT pais, SUM(total) AS total, SUM(con_clima) AS con_clima,
+                   ROUND(SUM(con_clima)*100.0/NULLIF(SUM(total),0),1) AS pct
+            FROM proyecto.mv_acc_anio_pais
+            GROUP BY pais ORDER BY pais
         """)
         st.subheader("Cobertura de datos climáticos")
         st.dataframe(df_cob.rename(columns={
@@ -590,15 +579,10 @@ elif pagina == "🌤️ Análisis Climático":
 
         st.markdown("> ❓ **Q8:** ¿La lluvia incrementa el % de fatales?")
         df_lluvia = query("""
-            SELECT u.pais,
-                   CASE WHEN c.precipitacion_mm > 0 THEN 'Con lluvia' ELSE 'Sin lluvia' END AS condicion,
-                   COUNT(*) AS total,
-                   ROUND(COUNT(CASE WHEN a.gravedad='fatal' THEN 1 END)*100.0
-                         /NULLIF(COUNT(*),0),2) AS pct_fatal
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            JOIN proyecto.condicion_climatica c ON a.id_clima = c.id_clima
-            GROUP BY u.pais, condicion ORDER BY u.pais, condicion
+            SELECT pais, condicion, total,
+                   ROUND(fatal*100.0/NULLIF(total,0),2) AS pct_fatal
+            FROM proyecto.mv_acc_clima_lluvia
+            ORDER BY pais, condicion
         """)
         st.subheader("% Fatal: Con lluvia vs Sin lluvia")
         st.bar_chart(df_lluvia.pivot_table(
@@ -607,15 +591,12 @@ elif pagina == "🌤️ Análisis Climático":
 
         pais_clima = st.selectbox("País", ["España","Brasil","Uruguay"], key="pais_clima")
         df_est = query("""
-            SELECT c.estado_climatico, COUNT(*) AS total,
-                   ROUND(COUNT(*)*100.0/SUM(COUNT(*)) OVER(),2) AS pct_siniestros,
-                   ROUND(COUNT(CASE WHEN a.gravedad='fatal' THEN 1 END)*100.0
-                         /NULLIF(COUNT(*),0),2) AS pct_fatal
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            JOIN proyecto.condicion_climatica c ON a.id_clima = c.id_clima
-            WHERE u.pais = :pais
-            GROUP BY c.estado_climatico ORDER BY total DESC LIMIT 10
+            SELECT estado_climatico, total,
+                   ROUND(total*100.0/SUM(total) OVER(),2) AS pct_siniestros,
+                   ROUND(fatal*100.0/NULLIF(total,0),2)   AS pct_fatal
+            FROM proyecto.mv_acc_clima_estado
+            WHERE pais = :pais
+            ORDER BY total DESC LIMIT 10
         """, params={"pais": pais_clima})
         c1, c2 = st.columns(2)
         with c1:
@@ -627,11 +608,9 @@ elif pagina == "🌤️ Análisis Climático":
         st.divider()
 
         df_pob = query("""
-            SELECT u.pais, COUNT(*) AS total,
-                   COUNT(CASE WHEN a.gravedad='fatal' THEN 1 END) AS fatales
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            GROUP BY u.pais
+            SELECT pais, SUM(total) AS total, SUM(fatal) AS fatales
+            FROM proyecto.mv_acc_anio_pais
+            GROUP BY pais
         """)
         df_pob["poblacion"]       = df_pob["pais"].map(POBLACION)
         df_pob["siniestros_100k"] = (df_pob["total"]   / df_pob["poblacion"] * 100000).round(1)
@@ -665,11 +644,10 @@ elif pagina == "🦠 Impacto COVID-19":
     try:
         # ── 1. Volumen anual por país ──────────────────────────────────────
         df_anual = query("""
-            SELECT EXTRACT(YEAR FROM a.fecha)::int AS anio, u.pais, COUNT(*) AS total
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2024
-            GROUP BY anio, u.pais ORDER BY anio, u.pais
+            SELECT anio, pais, total
+            FROM proyecto.mv_acc_anio_pais
+            WHERE anio BETWEEN 2018 AND 2024
+            ORDER BY anio, pais
         """)
         df_anual["tasa_100k"] = df_anual.apply(
             lambda r: round(r["total"] / POBLACION.get(r["pais"], 1) * 100000, 2), axis=1)
@@ -714,23 +692,20 @@ elif pagina == "🦠 Impacto COVID-19":
                     "cuyas fuentes no presentan este sesgo de cobertura.")
         df_dis = query("""
             WITH base AS (
-                SELECT u.pais,
+                SELECT pais,
                        CASE
-                         WHEN u.pais = 'Brasil' AND :br_solo_2019 THEN
-                              COUNT(*) FILTER (WHERE EXTRACT(YEAR FROM a.fecha) = 2019)::numeric
-                         ELSE COUNT(*)::numeric / 2
+                         WHEN pais = 'Brasil' AND :br_solo_2019 THEN
+                              SUM(total) FILTER (WHERE anio = 2019)::numeric
+                         ELSE SUM(total)::numeric / 2
                        END AS promedio_base
-                FROM proyecto.accidentes a
-                JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-                WHERE EXTRACT(YEAR FROM a.fecha) IN (2018, 2019)
-                GROUP BY u.pais
+                FROM proyecto.mv_acc_anio_pais
+                WHERE anio IN (2018, 2019)
+                GROUP BY pais
             ),
             anual AS (
-                SELECT u.pais, EXTRACT(YEAR FROM a.fecha)::int AS anio, COUNT(*)::numeric AS total
-                FROM proyecto.accidentes a
-                JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-                WHERE EXTRACT(YEAR FROM a.fecha) BETWEEN 2020 AND 2024
-                GROUP BY u.pais, anio
+                SELECT pais, anio, total::numeric AS total
+                FROM proyecto.mv_acc_anio_pais
+                WHERE anio BETWEEN 2020 AND 2024
             )
             SELECT a.pais, a.anio,
                    ROUND((a.total / b.promedio_base - 1) * 100, 2) AS indice_pct
@@ -761,19 +736,23 @@ elif pagina == "🦠 Impacto COVID-19":
         st.subheader("Distribución de gravedad por período")
         st.caption("Pre-COVID (2018–2019) · Durante COVID (2020–2022) · Post-COVID (2023–2024)")
         df_grav = query("""
-            SELECT u.pais,
-                   CASE
-                       WHEN EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2019 THEN 'Pre-COVID'
-                       WHEN EXTRACT(YEAR FROM a.fecha) BETWEEN 2020 AND 2022 THEN 'Durante COVID'
-                       WHEN EXTRACT(YEAR FROM a.fecha) BETWEEN 2023 AND 2024 THEN 'Post-COVID'
-                   END AS periodo,
-                   a.gravedad,
-                   COUNT(*) AS total
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2024
-              AND a.gravedad IS NOT NULL
-            GROUP BY u.pais, periodo, a.gravedad
+            WITH per AS (
+                SELECT pais,
+                       CASE WHEN anio BETWEEN 2018 AND 2019 THEN 'Pre-COVID'
+                            WHEN anio BETWEEN 2020 AND 2022 THEN 'Durante COVID'
+                            WHEN anio BETWEEN 2023 AND 2024 THEN 'Post-COVID' END AS periodo,
+                       SUM(fatal) AS fatal, SUM(grave) AS grave,
+                       SUM(leve)  AS leve,  SUM(solo_danos) AS solo_danos
+                FROM proyecto.mv_acc_anio_pais
+                WHERE anio BETWEEN 2018 AND 2024
+                GROUP BY pais, periodo
+            )
+            SELECT pais, periodo, gravedad, total FROM (
+                SELECT pais, periodo, 'fatal'      AS gravedad, fatal      AS total FROM per
+                UNION ALL SELECT pais, periodo, 'grave',      grave      FROM per
+                UNION ALL SELECT pais, periodo, 'leve',       leve       FROM per
+                UNION ALL SELECT pais, periodo, 'solo_danos', solo_danos FROM per
+            ) x WHERE total > 0
         """)
         totales_pp = df_grav.groupby(["pais", "periodo"])["total"].sum().reset_index()
         totales_pp.columns = ["pais", "periodo", "tot_periodo"]
@@ -827,23 +806,19 @@ elif pagina == "🍷 Indicador WHO — Alcohol":
     try:
         with st.spinner("Cruzando siniestralidad con el indicador WHO…"):
             df_who = query("""
-                SELECT u.pais, EXTRACT(YEAR FROM a.fecha)::int AS anio,
-                       COUNT(*) AS total,
-                       COUNT(*) FILTER (WHERE a.gravedad = 'fatal') AS fatales,
-                       ROUND(100.0 * COUNT(*) FILTER (WHERE a.gravedad = 'fatal')
-                             / NULLIF(COUNT(*), 0), 2) AS pct_fatal,
+                SELECT m.pais, m.anio, m.total,
+                       m.fatal AS fatales,
+                       ROUND(100.0 * m.fatal / NULLIF(m.total, 0), 2) AS pct_fatal,
                        iw.valor AS alcohol
-                FROM proyecto.accidentes a
-                JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
+                FROM proyecto.mv_acc_anio_pais m
                 LEFT JOIN proyecto.indicador_who iw
-                    ON  iw.pais          = u.pais
-                    AND iw.anio          = EXTRACT(YEAR FROM a.fecha)::int
+                    ON  iw.pais          = m.pais
+                    AND iw.anio          = m.anio
                     AND iw.indicador_cod = 'SA_0000001688'
                     AND iw.sexo          = 'TOTAL'
-                WHERE u.pais IN ('Uruguay', 'Brasil', 'España')
-                  AND EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2022
-                GROUP BY u.pais, EXTRACT(YEAR FROM a.fecha)::int, iw.valor
-                ORDER BY u.pais, anio
+                WHERE m.pais IN ('Uruguay', 'Brasil', 'España')
+                  AND m.anio BETWEEN 2018 AND 2022
+                ORDER BY m.pais, m.anio
             """)
         df_who = df_who.dropna(subset=["alcohol"]).copy()
         df_who["alcohol"] = df_who["alcohol"].astype(float)
@@ -922,8 +897,7 @@ elif pagina == "🗄️ Consulta MongoDB":
     st.divider()
 
     try:
-        client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=8000)
-        db  = client[MONGO_DB]
+        db  = get_mongo()[MONGO_DB]
         col = db["accidentes"]
 
         # ── Estado del índice 2dsphere ─────────────────────────────────────
@@ -934,12 +908,11 @@ elif pagina == "🗄️ Consulta MongoDB":
         )
 
         # ── Cobertura por país en una sola agregación (evita 6 collscans) ──
-        with st.spinner("Consultando MongoDB (agregación por país)…"):
-            cov_res = list(col.aggregate([
-                {"$group": {"_id": "$pais", "tot": {"$sum": 1},
-                            "cg": {"$sum": {"$cond": [
-                                {"$eq": [{"$type": "$ubicacion.coordenadas"}, "object"]}, 1, 0]}}}}
-            ]))
+        cov_res = mongo_agg("accidentes", [
+            {"$group": {"_id": "$pais", "tot": {"$sum": 1},
+                        "cg": {"$sum": {"$cond": [
+                            {"$eq": [{"$type": "$ubicacion.coordenadas"}, "object"]}, 1, 0]}}}}
+        ])
         cov_df = pd.DataFrame([{"País": r["_id"], "Documentos": r["tot"],
                                "Con coords": r["cg"]} for r in cov_res])
         total_mongo = int(cov_df["Documentos"].sum())
@@ -1047,11 +1020,10 @@ elif pagina == "🗄️ Consulta MongoDB":
         # ── Distribución de gravedad — agregación NoSQL nativa ─────────────
         st.divider()
         st.subheader("Distribución de gravedad por país · `$group`")
-        with st.spinner("Agregando gravedad en MongoDB…"):
-            res_grav = list(col.aggregate([
-                {"$match": {"gravedad": {"$ne": None}}},
-                {"$group": {"_id": {"pais": "$pais", "gravedad": "$gravedad"}, "total": {"$sum": 1}}},
-            ]))
+        res_grav = mongo_agg("accidentes", [
+            {"$match": {"gravedad": {"$ne": None}}},
+            {"$group": {"_id": {"pais": "$pais", "gravedad": "$gravedad"}, "total": {"$sum": 1}}},
+        ])
         if res_grav:
             df_g = pd.DataFrame([{"pais": r["_id"]["pais"], "gravedad": r["_id"]["gravedad"],
                                   "total": r["total"]} for r in res_grav])
@@ -1070,8 +1042,6 @@ elif pagina == "🗄️ Consulta MongoDB":
         st.caption("**Limitación geoespacial:** UY 100 % · BR 33,8 % · ES 0 %. España deriva la "
                    "ubicación de centroides de provincia (sin coordenada de evento); en Brasil "
                    "RENAEST tiene ≈55 % de coordenadas nulas. Cobertura global ≈ 33,0 % (§4.3.9).")
-
-        client.close()
 
     except Exception as e:
         st.error("No se pudo consultar MongoDB.")
