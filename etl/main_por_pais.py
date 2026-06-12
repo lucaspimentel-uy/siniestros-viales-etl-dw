@@ -28,7 +28,7 @@ from extract.extractor import extraer_uruguay, extraer_espana
 from transform.transformer import transformar_uruguay, transformar_espana
 from extract.extract_brasil_chunks import cargar_brasil_chunks
 from load.loader_postgres import get_conn, cargar_fuentes, cargar_pais, limpiar_tablas, cargar_rechazados
-from load.loader_mongo import get_client, cargar_pais_mongo
+from load.loader_mongo import get_client, cargar_pais_mongo, crear_indices
 
 MONGO_DB = os.getenv('MONGO_DB')
 
@@ -106,6 +106,11 @@ _lap("load Mongo ES", t0)
 print(f"   MongoDB: {ins_m_es:,} insertados")
 rechazados_total.append(rech_es)
 del df_es; gc.collect()
+
+# ══════════════════════════════════════════════════════════════════
+# ÍNDICES MONGODB (después de cargar todos los países; incluye 2dsphere/Q9)
+# ══════════════════════════════════════════════════════════════════
+crear_indices(db)
 
 # ══════════════════════════════════════════════════════════════════
 # RECHAZADOS

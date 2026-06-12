@@ -93,6 +93,26 @@ def cargar_pais_mongo(db, df, pais, id_fuente, batch_size=5000):
 
     return insertados, errores
 
+def crear_indices(db):
+    """Crea (idempotente) todos los índices documentados de la colección
+    'accidentes', incluido el 2dsphere obligatorio para Q9. Debe llamarse
+    DESPUÉS de la carga: db.accidentes.drop() elimina la colección y sus
+    índices, por lo que recrearlos al inicio (sobre una colección vacía) no
+    sobrevive si otro proceso vuelve a dropear. Crearlos al final garantiza
+    que existan sobre los datos cargados (ver §11 CLAUDE.md y mongo-rs-init.js)."""
+    col = db.accidentes
+    col.create_index([('pais', 1)])
+    col.create_index([('fecha', 1)])
+    col.create_index([('pais', 1), ('fecha', 1)])
+    col.create_index([('gravedad', 1)])
+    col.create_index([('tipo_accidente', 1)])
+    # 2dsphere: orden GeoJSON [longitud, latitud]; v2 es sparse → ignora los
+    # documentos con coordenadas NULL (España y ~55% de Brasil).
+    col.create_index([('ubicacion.coordenadas', '2dsphere')], name='ix_coord_2dsphere')
+    print("✅ Índices creados (pais, fecha, pais+fecha, gravedad, tipo, 2dsphere)")
+    logging.info("[LOAD_NOSQL] Índices creados (incluye 2dsphere)")
+
+
 def cargar_todos_mongo(datos_transformados, limpiar=False):
     print("\n📥 Iniciando carga en MongoDB...")
     logging.info("=== INICIO CARGA NOSQL ===")
@@ -103,12 +123,6 @@ def cargar_todos_mongo(datos_transformados, limpiar=False):
     if limpiar:
         db.accidentes.drop()
         print("🧹 Colección limpiada")
-
-    # Crear índices
-    db.accidentes.create_index([('pais', 1)])
-    db.accidentes.create_index([('fecha', 1)])
-    db.accidentes.create_index([('pais', 1), ('fecha', 1)])
-    print("✅ Índices creados")
 
     paises = [
         ('uruguay', datos_transformados['uruguay']),
@@ -121,6 +135,8 @@ def cargar_todos_mongo(datos_transformados, limpiar=False):
         ins, err = cargar_pais_mongo(db, df, nombre)
         logging.info(f"[LOAD_NOSQL] {nombre.upper()}: {ins} insertados, {err} errores")
         print(f"✅ {nombre.upper()}: {ins} insertados | {err} errores")
+
+    crear_indices(db)   # índices DESPUÉS de la carga (incluye 2dsphere para Q9)
 
     total = db.accidentes.count_documents({})
     print(f"\n📊 Total documentos en MongoDB: {total:,}")
