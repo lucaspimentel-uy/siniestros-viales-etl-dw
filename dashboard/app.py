@@ -98,6 +98,7 @@ with st.sidebar:
         "🦠 Impacto COVID-19",
         "🍷 Indicador WHO — Alcohol",
         "🗄️ Consulta MongoDB",
+        "✅ Calidad & Cobertura",
     ])
     st.divider()
     # Feedback del filtro de país persistente: las páginas de detalle comparten el
@@ -1063,3 +1064,73 @@ elif pagina == "🗄️ Consulta MongoDB":
         st.exception(e)
 
     st.caption("Agregación y geoconsultas: framework nativo de MongoDB (MongoDB, Inc., 2024).")
+
+# ══════════════════════════════════════════════════════════════════════════
+# PÁGINA — CALIDAD & COBERTURA  (transparencia · rúbrica D5)
+# ══════════════════════════════════════════════════════════════════════════
+elif pagina == "✅ Calidad & Cobertura":
+    st.title("✅ Calidad & Cobertura de Datos")
+    st.markdown("> Transparencia de calidad por fuente: completitud de coordenadas, "
+                "enriquecimiento climático y homologación de gravedad.")
+    st.caption("Dimensiones DAMA (completitud/cobertura) por país sobre 9.266.912 registros.")
+    st.divider()
+
+    try:
+        dfq = query("""
+            SELECT pais,
+                   SUM(total)        AS n,
+                   SUM(con_coords)   AS con_coords,
+                   SUM(con_clima)    AS con_clima,
+                   SUM(con_gravedad) AS con_gravedad,
+                   SUM(fatal) AS fatal, SUM(grave) AS grave,
+                   SUM(leve)  AS leve,  SUM(solo_danos) AS solo_danos
+            FROM proyecto.mv_acc_anio_pais
+            GROUP BY pais ORDER BY n DESC
+        """)
+        n_tot  = int(dfq["n"].sum())
+        cc_tot = int(dfq["con_coords"].sum())
+        cl_tot = int(dfq["con_clima"].sum())
+        cg_tot = int(dfq["con_gravedad"].sum())
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Registros totales",     f"{n_tot:,}")
+        k2.metric("Cobertura coordenadas", f"{cc_tot/n_tot*100:.1f}%", f"{cc_tot:,} regs")
+        k3.metric("Cobertura clima",       f"{cl_tot/n_tot*100:.1f}%", f"{cl_tot:,} regs")
+        k4.metric("Con gravedad",          f"{cg_tot/n_tot*100:.1f}%", f"{cg_tot:,} regs")
+        st.divider()
+
+        dfq["% coords"]   = (dfq["con_coords"]   / dfq["n"] * 100).round(1)
+        dfq["% clima"]    = (dfq["con_clima"]    / dfq["n"] * 100).round(1)
+        dfq["% gravedad"] = (dfq["con_gravedad"] / dfq["n"] * 100).round(1)
+
+        st.subheader("Cobertura por país")
+        c1, c2 = st.columns(2)
+        with c1:
+            st.bar_chart(dfq.set_index("pais")[["% coords", "% clima"]])
+            st.caption("% de registros con coordenadas válidas y con enriquecimiento climático")
+        with c2:
+            st.dataframe(
+                dfq[["pais", "n", "% coords", "% clima", "% gravedad"]].rename(columns={"pais": "País"}),
+                use_container_width=True, hide_index=True)
+        st.divider()
+
+        st.subheader("Distribución de gravedad por país (%)")
+        grav_pct = dfq.copy()
+        for g in GRAVEDADES:
+            grav_pct[g] = (grav_pct[g] / grav_pct["n"] * 100).round(2)
+        st.bar_chart(grav_pct.set_index("pais")[GRAVEDADES], color=COLORES)
+        st.dataframe(grav_pct.set_index("pais")[GRAVEDADES].round(2), use_container_width=True)
+        st.caption("🔴 fatal · 🟠 grave · 🟡 leve · 🟢 solo_danos (% sobre el total de cada país)")
+
+        st.warning("**Limitaciones de calidad documentadas:** "
+                   "(a) **Brasil**: `grave`=NULL (RENAEST no lo registra) y ≈31 % de tipos sin "
+                   "clasificar; ≈33,8 % con coordenadas. "
+                   "(b) **España**: 0 % de coordenadas a nivel de evento (centroides de provincia) "
+                   "y 0 % de `solo_danos` (DGT no reporta esa categoría). "
+                   "(c) **Clima**: enriquecimiento parcial limitado a las combinaciones más "
+                   "frecuentes (UY 7,0 % · BR 0,5 % · ES 0 %).")
+        st.caption("**Fuente:** vistas materializadas sobre proyecto.accidentes (9.266.912 regs).")
+
+    except Exception as e:
+        st.error("Error cargando datos de calidad.")
+        st.exception(e)
