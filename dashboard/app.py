@@ -79,6 +79,7 @@ with st.sidebar:
         "📈 Evolución Temporal",
         "🌍 Comparativa por País",
         "⚠️ Distribución de Gravedad",
+        "🚗 Tipos de Siniestro",
         "🗺️ Distribución Geográfica",
         "🌤️ Análisis Climático",
         "🦠 Impacto COVID-19",
@@ -374,6 +375,105 @@ elif pagina == "⚠️ Distribución de Gravedad":
         st.exception(e)
 
 # ══════════════════════════════════════════════════════════════════════════
+# PÁGINA — TIPOS DE SINIESTRO  (Q7)
+# ══════════════════════════════════════════════════════════════════════════
+elif pagina == "🚗 Tipos de Siniestro":
+    import plotly.graph_objects as go
+
+    st.title("🚗 Tipos de Siniestro Predominantes")
+    st.markdown("> ❓ **Q7:** ¿Qué tipos de siniestro predominan en cada país?")
+    st.caption("Distribución porcentual sobre el total de siniestros con tipo informado, por país.")
+    st.divider()
+
+    # Catálogo DGT (España): el ETL conserva el código numérico original (sin homologar).
+    DGT_TIPOS = {
+        1: "Colisión frontal", 2: "Colisión fronto-lateral", 3: "Colisión lateral",
+        4: "Alcance trasero", 5: "Colisión múltiple", 6: "Atropello de persona",
+        7: "Salida de vía", 9: "Vuelco", 10: "Choque c/ obstáculo en calzada",
+        12: "Caída moto/bici", 15: "Otro", 16: "Choque con animal",
+        18: "Incendio", 19: "Atropello de peatón", 20: "Sin determinar",
+    }
+
+    def etiqueta_tipo(pais, tipo):
+        if pais == "España":
+            try:
+                cod = int(float(tipo))
+                return f"{cod} — {DGT_TIPOS.get(cod, 'Código DGT ' + str(cod))}"
+            except (ValueError, TypeError):
+                return str(tipo)
+        return str(tipo).strip()
+
+    try:
+        with st.spinner("Agregando tipos de siniestro…"):
+            df_tipo = query("""
+                SELECT u.pais, a.tipo_accidente, COUNT(*) AS total,
+                       ROUND(COUNT(*) FILTER (WHERE a.gravedad='fatal')*100.0
+                             /NULLIF(COUNT(*),0),2) AS pct_fatal
+                FROM proyecto.accidentes a
+                JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
+                WHERE a.tipo_accidente IS NOT NULL
+                GROUP BY u.pais, a.tipo_accidente
+            """)
+
+        c1, c2 = st.columns([1, 3])
+        with c1:
+            pais_t = st.selectbox("País", ["Uruguay", "Brasil", "España"], key="pais_tipo_q7")
+            top_n  = st.slider("Top N", 5, 15, 10, key="topn_tipo_q7")
+
+        d = df_tipo[df_tipo["pais"] == pais_t].copy()
+        if d.empty:
+            st.info("Sin datos de tipo para el país seleccionado.")
+        else:
+            tot = d["total"].sum()
+            d["pct"] = (d["total"] / tot * 100).round(2)
+            d["etiqueta"] = d["tipo_accidente"].apply(lambda t: etiqueta_tipo(pais_t, t))
+            d = d.sort_values("total", ascending=False).head(top_n)
+
+            with c1:
+                st.metric("Tipos distintos", f"{df_tipo[df_tipo['pais']==pais_t].shape[0]}")
+                st.metric("Más frecuente", d.iloc[0]["etiqueta"][:26], f"{d.iloc[0]['pct']}%")
+
+            with c2:
+                dd = d.sort_values("total")  # asc → la barra mayor queda arriba
+                fig = go.Figure(go.Bar(
+                    x=dd["pct"], y=dd["etiqueta"], orientation="h",
+                    marker_color="#2E75B6",
+                    customdata=dd[["total", "pct_fatal"]].values,
+                    hovertemplate="%{y}<br>%{x:.2f}% del total<br>"
+                                  "n=%{customdata[0]:,}<br>%{customdata[1]:.2f}% fatal<extra></extra>",
+                ))
+                fig.update_layout(
+                    title=f"Top {top_n} tipos — {pais_t}",
+                    xaxis_title="% del total de siniestros con tipo", yaxis_title="",
+                    height=440, margin=dict(l=10, r=10, t=40, b=10),
+                )
+                st.plotly_chart(fig, use_container_width=True)
+
+            st.dataframe(
+                d[["etiqueta", "total", "pct", "pct_fatal"]].rename(columns={
+                    "etiqueta": "Tipo", "total": "Total", "pct": "% del total", "pct_fatal": "% fatal"
+                }), use_container_width=True, hide_index=True)
+
+        # Fuente + limitaciones (rúbrica D5)
+        st.caption("**Fuente:** UNASEV (UY) · RENAEST (BR) · DGT (ES) — total de siniestros con tipo informado.")
+        if pais_t == "Brasil":
+            st.warning("**Limitación BR:** 'DESCONHECIDO' + 'NAO INFORMADO' suman ≈31 % de los "
+                       "registros sin clasificar — la mayor limitación de calidad en la tipología.")
+        elif pais_t == "España":
+            st.warning("**Limitación ES:** `tipo_accidente` conserva el **código numérico DGT** "
+                       "original (decodificado arriba); no se homologó con UY/BR en el ETL.")
+        else:
+            st.warning("**Nota UY:** algunos rótulos pueden mostrar artefactos de encoding Latin-1. "
+                       "'Caída' refiere principalmente a motociclistas (nomenclatura UNASEV).")
+        st.info("**Limitación de comparabilidad:** los vocabularios de tipo de las tres fuentes no "
+                "están homologados entre sí; la comparación directa entre países requiere una tabla "
+                "de mapeo, fuera del alcance de esta entrega (§4.3.7).")
+
+    except Exception as e:
+        st.error("Error cargando tipos de siniestro.")
+        st.exception(e)
+
+# ══════════════════════════════════════════════════════════════════════════
 # PÁGINA 5 — DISTRIBUCIÓN GEOGRÁFICA
 # ══════════════════════════════════════════════════════════════════════════
 elif pagina == "🗺️ Distribución Geográfica":
@@ -601,9 +701,24 @@ elif pagina == "🦠 Impacto COVID-19":
         # ── 2. Índice de disrupción anual vs baseline 2018–2019 ───────────
         st.subheader("Índice de disrupción anual vs. baseline 2018–2019 (%)")
         st.caption("Negativo = menos siniestros que el promedio 2018–2019 · Positivo = más")
+        br_solo_2019 = st.toggle(
+            "Brasil: usar baseline **solo-2019** (corrige la cobertura parcial de RENAEST 2018)",
+            value=False, key="br_baseline_2019")
+        if br_solo_2019:
+            st.info("**Artefacto Brasil (§4.3.1):** los ficheros RENAEST de 2018 tienen cobertura "
+                    "parcial en los primeros meses (749.134 vs 1.031.973 en 2019), por lo que un "
+                    "baseline promedio 2018–2019 queda artificialmente bajo e **infla** el índice de "
+                    "disrupción de Brasil (lo vuelve muy positivo). Con baseline **solo-2019** el "
+                    "salto de Brasil se atenúa. Uruguay y España conservan el promedio 2018–2019, "
+                    "cuyas fuentes no presentan este sesgo de cobertura.")
         df_dis = query("""
             WITH base AS (
-                SELECT u.pais, COUNT(*)::numeric / 2 AS promedio_base
+                SELECT u.pais,
+                       CASE
+                         WHEN u.pais = 'Brasil' AND :br_solo_2019 THEN
+                              COUNT(*) FILTER (WHERE EXTRACT(YEAR FROM a.fecha) = 2019)::numeric
+                         ELSE COUNT(*)::numeric / 2
+                       END AS promedio_base
                 FROM proyecto.accidentes a
                 JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
                 WHERE EXTRACT(YEAR FROM a.fecha) IN (2018, 2019)
@@ -620,7 +735,7 @@ elif pagina == "🦠 Impacto COVID-19":
                    ROUND((a.total / b.promedio_base - 1) * 100, 2) AS indice_pct
             FROM anual a JOIN base b ON a.pais = b.pais
             ORDER BY a.pais, a.anio
-        """)
+        """, params={"br_solo_2019": br_solo_2019})
         df_dis_piv = df_dis.pivot(index="anio", columns="pais", values="indice_pct").fillna(0)
         fig2 = go.Figure()
         for pais in df_dis_piv.columns:
@@ -698,64 +813,160 @@ elif pagina == "🦠 Impacto COVID-19":
 # PÁGINA 8 — CONSULTA MONGODB
 # ══════════════════════════════════════════════════════════════════════════
 elif pagina == "🗄️ Consulta MongoDB":
+    import pydeck as pdk
+
     st.title("🗄️ Consulta NoSQL — MongoDB")
-    st.caption("Distribución porcentual usando agregación MongoDB · Q9")
+    st.markdown("> ❓ **Q9:** Distribución geoespacial de siniestros en áreas metropolitanas "
+                "(índice **2dsphere** sobre `ubicacion.coordenadas`).")
+    st.caption("Capa documental: espejo de los 9.266.912 registros con coordenadas GeoJSON Point "
+               "en orden obligatorio [longitud, latitud].")
     st.divider()
 
     try:
-        client = MongoClient(MONGO_URI)
-        db = client[MONGO_DB]
+        client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=8000)
+        db  = client[MONGO_DB]
+        col = db["accidentes"]
 
-        total_mongo = db["accidentes"].count_documents({})
-        st.metric("Total documentos en MongoDB", f"{total_mongo:,}")
+        # ── Estado del índice 2dsphere ─────────────────────────────────────
+        idx_info = col.index_information()
+        tiene_2dsphere = any(
+            any(v == "2dsphere" for _, v in spec.get("key", []))
+            for spec in idx_info.values()
+        )
 
-        res_pais = list(db["accidentes"].aggregate([
-            {"$group": {"_id": "$pais", "total": {"$sum": 1}}},
-            {"$sort": {"total": -1}}
-        ]))
-        df_pais = pd.DataFrame([{"pais": r["_id"], "total": r["total"]} for r in res_pais])
-        df_pais["pct"] = (df_pais["total"] / df_pais["total"].sum() * 100).round(2)
-        st.subheader("% documentos por país")
-        st.bar_chart(df_pais.set_index("pais")["pct"])
-        st.dataframe(df_pais.rename(columns={"pais":"País","total":"Documentos","pct":"%"}),
-                     use_container_width=True, hide_index=True)
+        # ── Cobertura por país en una sola agregación (evita 6 collscans) ──
+        with st.spinner("Consultando MongoDB (agregación por país)…"):
+            cov_res = list(col.aggregate([
+                {"$group": {"_id": "$pais", "tot": {"$sum": 1},
+                            "cg": {"$sum": {"$cond": [
+                                {"$eq": [{"$type": "$ubicacion.coordenadas"}, "object"]}, 1, 0]}}}}
+            ]))
+        cov_df = pd.DataFrame([{"País": r["_id"], "Documentos": r["tot"],
+                               "Con coords": r["cg"]} for r in cov_res])
+        total_mongo = int(cov_df["Documentos"].sum())
+        con_coords  = int(cov_df["Con coords"].sum())
+
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Documentos (NoSQL)", f"{total_mongo:,}")
+        k2.metric("Con coordenadas GeoJSON", f"{con_coords:,}",
+                  f"{con_coords/total_mongo*100:.1f}% del total")
+        k3.metric("Índice 2dsphere", "Activo ✅" if tiene_2dsphere else "Ausente ⚠️")
+        if not tiene_2dsphere:
+            st.warning("El índice **2dsphere** no está creado sobre la colección: `$geoWithin` "
+                       "funciona por *collection scan* (más lento) y `$geoNear`/`$near` no está "
+                       "disponible. Crearlo habilita la consulta de cercanía y acelera el resto.")
         st.divider()
 
-        st.markdown("> ❓ Distribución de gravedad en MongoDB")
-        res_grav = list(db["accidentes"].aggregate([
-            {"$match": {"gravedad": {"$ne": None}}},
-            {"$group": {"_id": {"pais": "$pais", "gravedad": "$gravedad"}, "total": {"$sum": 1}}},
-            {"$sort": {"total": -1}}
-        ]))
+        # ── Q9 · consulta geoespacial $geoWithin sobre área metropolitana ──
+        st.subheader("📍 Siniestros en un radio · `$geoWithin` / `$centerSphere`")
+        METROS = {
+            "Montevideo (UY)": (-34.9011, -56.1882),
+            "São Paulo (BR)":  (-23.5505, -46.6333),
+            "Madrid (ES)":     ( 40.4168,  -3.7038),
+        }
+        cc1, cc2 = st.columns(2)
+        with cc1:
+            metro = st.selectbox("Área metropolitana", list(METROS.keys()))
+        with cc2:
+            radio_km = st.slider("Radio (km)", 1, 25, 5)
+        lat0, lon0 = METROS[metro]
+        center = [lon0, lat0]   # GeoJSON [lng, lat]
+        geo_filter = {"ubicacion.coordenadas":
+                      {"$geoWithin": {"$centerSphere": [center, radio_km / 6378.1]}}}
+
+        st.code(
+            'db.accidentes.find({\n'
+            '  "ubicacion.coordenadas": {\n'
+            f'    "$geoWithin": {{ "$centerSphere": [[{lon0}, {lat0}], {radio_km}/6378.1] }}\n'
+            '  }\n})', language="javascript")
+
+        with st.spinner(f"Buscando siniestros a ≤{radio_km} km de {metro}…"):
+            campos = {"ubicacion.coordenadas": 1, "gravedad": 1, "_id": 0}
+            docs = list(col.find(geo_filter, campos).limit(5000))
+            # Conteo exacto sólo con índice (sin él, un count completo escanea 9,26 M).
+            n_exacto = col.count_documents(geo_filter) if tiene_2dsphere else None
+
+        if n_exacto is not None:
+            st.success(f"**{n_exacto:,}** siniestros dentro de {radio_km} km de {metro} "
+                       f"(hasta {len(docs):,} dibujados en el mapa).")
+        else:
+            st.info(f"Muestra de **{len(docs):,}** siniestros dentro del radio "
+                    f"(conteo exacto omitido sin índice 2dsphere).")
+
+        filas = []
+        for d in docs:
+            c = ((d.get("ubicacion") or {}).get("coordenadas") or {}).get("coordinates")
+            if c and len(c) == 2:
+                filas.append({"lon": c[0], "lat": c[1], "gravedad": d.get("gravedad") or "s/d"})
+        if filas:
+            dfm = pd.DataFrame(filas)
+            COLOR_MAP = {"fatal": [192,0,0], "grave": [237,125,49],
+                         "leve": [255,215,0], "solo_danos": [112,173,71]}
+            dfm["color"] = dfm["gravedad"].apply(lambda g: COLOR_MAP.get(g, [46,117,182]))
+            st.pydeck_chart(pdk.Deck(
+                layers=[pdk.Layer("ScatterplotLayer", data=dfm,
+                    get_position="[lon, lat]", get_color="color",
+                    get_radius=80, pickable=True, opacity=0.7)],
+                initial_view_state=pdk.ViewState(latitude=lat0, longitude=lon0, zoom=11, pitch=0),
+                tooltip={"text": "Gravedad: {gravedad}"}, map_style="road"))
+            st.caption("🔴 fatal · 🟠 grave · 🟡 leve · 🟢 solo_danos · 🔵 s/d")
+        elif metro.startswith("Madrid"):
+            st.info("**Madrid (ES):** España no tiene coordenadas a nivel de evento "
+                    "(ubicación derivada de centroides de provincia) → 0 puntos geoespaciales.")
+        else:
+            st.info("Sin coordenadas en el radio: ampliá el radio o probá otra área.")
+
+        # ── $geoNear (cercanía) — sólo con índice 2dsphere ─────────────────
+        if tiene_2dsphere:
+            st.divider()
+            st.subheader("🎯 Siniestros más cercanos al centro · `$geoNear`")
+            near_pipe = [
+                {"$geoNear": {"near": {"type": "Point", "coordinates": center},
+                              "distanceField": "dist_m", "spherical": True,
+                              "maxDistance": radio_km * 1000, "limit": 10}},
+                {"$project": {"_id": 0, "fecha": 1, "gravedad": 1, "tipo_accidente": 1,
+                              "dist_m": {"$round": ["$dist_m", 0]}}},
+            ]
+            with st.spinner("Ejecutando $geoNear…"):
+                cercanos = list(col.aggregate(near_pipe))
+            if cercanos:
+                st.dataframe(pd.DataFrame(cercanos).rename(columns={
+                    "fecha": "Fecha", "gravedad": "Gravedad",
+                    "tipo_accidente": "Tipo", "dist_m": "Distancia (m)"}),
+                    use_container_width=True, hide_index=True)
+                st.caption("`$geoNear` ordena por distancia y **requiere** el índice 2dsphere.")
+
+        # ── Distribución de gravedad — agregación NoSQL nativa ─────────────
+        st.divider()
+        st.subheader("Distribución de gravedad por país · `$group`")
+        with st.spinner("Agregando gravedad en MongoDB…"):
+            res_grav = list(col.aggregate([
+                {"$match": {"gravedad": {"$ne": None}}},
+                {"$group": {"_id": {"pais": "$pais", "gravedad": "$gravedad"}, "total": {"$sum": 1}}},
+            ]))
         if res_grav:
-            df_g = pd.DataFrame([{
-                "pais": r["_id"]["pais"], "gravedad": r["_id"]["gravedad"], "total": r["total"]
-            } for r in res_grav])
-            pais_m = st.selectbox("País", df_g["pais"].dropna().unique())
+            df_g = pd.DataFrame([{"pais": r["_id"]["pais"], "gravedad": r["_id"]["gravedad"],
+                                  "total": r["total"]} for r in res_grav])
+            pais_m = st.selectbox("País", sorted(df_g["pais"].dropna().unique()), key="pais_grav_mongo")
             df_gf = df_g[df_g["pais"] == pais_m].copy()
             df_gf["pct"] = (df_gf["total"] / df_gf["total"].sum() * 100).round(2)
-            st.bar_chart(df_gf.set_index("gravedad")["pct"])
+            orden = [g for g in GRAVEDADES if g in set(df_gf["gravedad"])]
+            st.bar_chart(df_gf.set_index("gravedad").reindex(orden)["pct"], color="#C00000")
 
+        # ── Cobertura geoespacial por país ─────────────────────────────────
         st.divider()
-        st.markdown("> ❓ Tipos de accidente por país")
-        res_tipo = list(db["accidentes"].aggregate([
-            {"$match": {"tipo_accidente": {"$nin": [None, "Sin datos"]}}},
-            {"$group": {"_id": {"pais": "$pais", "tipo": "$tipo_accidente"}, "total": {"$sum": 1}}},
-            {"$sort": {"total": -1}}, {"$limit": 100}
-        ]))
-        if res_tipo:
-            df_tipo = pd.DataFrame([{
-                "pais": r["_id"]["pais"], "tipo_accidente": r["_id"]["tipo"], "total": r["total"]
-            } for r in res_tipo])
-            pais_t = st.selectbox("País", df_tipo["pais"].dropna().unique(), key="pais_tipo")
-            df_tf = df_tipo[df_tipo["pais"] == pais_t].head(10).copy()
-            df_tf["pct"] = (df_tf["total"] / df_tf["total"].sum() * 100).round(2)
-            st.bar_chart(df_tf.set_index("tipo_accidente")["pct"])
+        st.subheader("Cobertura geoespacial por país")
+        cov_df["Cobertura %"] = (cov_df["Con coords"] / cov_df["Documentos"] * 100).round(1)
+        st.dataframe(cov_df.sort_values("Documentos", ascending=False),
+                     use_container_width=True, hide_index=True)
+        st.caption("**Limitación geoespacial:** UY 100 % · BR 33,8 % · ES 0 %. España deriva la "
+                   "ubicación de centroides de provincia (sin coordenada de evento); en Brasil "
+                   "RENAEST tiene ≈55 % de coordenadas nulas. Cobertura global ≈ 33,0 % (§4.3.9).")
 
         client.close()
 
     except Exception as e:
-        st.error("No se pudo conectar a MongoDB.")
+        st.error("No se pudo consultar MongoDB.")
         st.exception(e)
 
-    st.caption("Consultas MongoDB — framework de agregación nativo (MongoDB, Inc., 2024).")
+    st.caption("Agregación y geoconsultas: framework nativo de MongoDB (MongoDB, Inc., 2024).")
