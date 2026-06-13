@@ -70,7 +70,7 @@ services:
       PRIMARY_HOST: postgres
     ports:
       # Puerto alternativo para acceso de lectura o emergencia
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:5443:5432"
     volumes:
       - postgres_standby_data:/var/lib/postgresql/data
       - ./config/init-standby.sh:/init-standby.sh:ro
@@ -243,6 +243,12 @@ services:
       # Replica Set: incluir los 3 nodos
       MONGO_URI: "mongodb://${MONGO_DASHBOARD_USER}:${MONGO_DASHBOARD_PASSWORD}@mongodb:27017,mongodb2:27017,mongodb3:27017/?authSource=${MONGO_DB}&replicaSet=siniestros-rs"
       MONGO_DB: ${MONGO_DB}
+    volumes:
+      # config.py vive en la raíz (fuera del build context ./dashboard); se monta
+      # en runtime para que `from config import ...` funcione dentro del contenedor.
+      # El tema vive en .streamlit/ de la raíz; se monta para aplicarlo en el contenedor.
+      - ./config.py:/app/config.py:ro
+      - ./.streamlit/config.toml:/app/.streamlit/config.toml:ro
     ports:
       - "8501:8501"
     networks:
