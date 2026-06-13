@@ -124,15 +124,16 @@ def cargar_todos_mongo(datos_transformados, limpiar=False):
         db.accidentes.drop()
         print("🧹 Colección limpiada")
 
+    # (nombre, df, id_fuente) — id_fuente es obligatorio en cargar_pais_mongo
     paises = [
-        ('uruguay', datos_transformados['uruguay']),
-        ('brasil',  datos_transformados['brasil']),
-        ('espana',  datos_transformados['espana']),
+        ('uruguay', datos_transformados['uruguay'], 1),
+        ('brasil',  datos_transformados['brasil'],  2),
+        ('espana',  datos_transformados['espana'],  3),
     ]
 
-    for nombre, df in paises:
+    for nombre, df, id_fuente in paises:
         print(f"\n⏳ Cargando {nombre.upper()} en MongoDB ({len(df)} docs)...")
-        ins, err = cargar_pais_mongo(db, df, nombre)
+        ins, err = cargar_pais_mongo(db, df, nombre, id_fuente)
         logging.info(f"[LOAD_NOSQL] {nombre.upper()}: {ins} insertados, {err} errores")
         print(f"✅ {nombre.upper()}: {ins} insertados | {err} errores")
 

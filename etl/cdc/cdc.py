@@ -82,7 +82,7 @@ def carga_incremental_sql(conn, df, pais, id_fuente):
     logging.info(f"[CDC] {pais}: {ins} nuevos registros insertados")
     return ins
 
-def carga_incremental_mongo(db, df, pais, ultima_fecha):
+def carga_incremental_mongo(db, df, pais, ultima_fecha, id_fuente):
     from load.loader_mongo import cargar_pais_mongo
 
     if ultima_fecha:
@@ -94,7 +94,7 @@ def carga_incremental_mongo(db, df, pais, ultima_fecha):
         print(f"   ℹ️  No hay documentos nuevos para {pais} en MongoDB")
         return 0
 
-    ins, err = cargar_pais_mongo(db, df_nuevo, pais)
+    ins, err = cargar_pais_mongo(db, df_nuevo, pais, id_fuente)
     logging.info(f"[CDC] MongoDB {pais}: {ins} documentos insertados")
     return ins
 
@@ -166,7 +166,7 @@ def ejecutar_cdc(datos_transformados):
         print(f"\n📌 CDC {nombre.upper()}:")
         ultima = get_ultima_fecha(conn, nombre)
         ins_sql   = carga_incremental_sql(conn, df, nombre, id_fuente)
-        ins_mongo = carga_incremental_mongo(db, df, nombre, ultima)
+        ins_mongo = carga_incremental_mongo(db, df, nombre, ultima, id_fuente)
         total_nuevos_sql   += ins_sql
         total_nuevos_mongo += ins_mongo
 
@@ -174,7 +174,7 @@ def ejecutar_cdc(datos_transformados):
     print("\n🧪 Simulando 3 registros nuevos de prueba...")
     nuevos = simular_nuevos_registros()
     ins_sim_sql   = carga_incremental_sql(conn, nuevos, 'uruguay_sim', 1)
-    ins_sim_mongo = carga_incremental_mongo(db, nuevos, 'uruguay', None)
+    ins_sim_mongo = carga_incremental_mongo(db, nuevos, 'uruguay', None, 1)
     print(f"✅ Simulación: {ins_sim_sql} en SQL | {ins_sim_mongo} en MongoDB")
 
     fin = time.time()

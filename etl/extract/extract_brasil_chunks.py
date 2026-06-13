@@ -14,7 +14,7 @@ import pandas as pd
 _ROOT = str(Path(__file__).resolve().parents[2])
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
-from config import get_pg_conn, RAW_PATH, MONGO_DB, LOG_DIR
+from config import get_pg_conn, RAW_PATH, MONGO_DB, LOG_DIR, ETL_MAX_ROWS
 
 logging.basicConfig(
     filename=str(LOG_DIR / 'etl.log'),
@@ -63,23 +63,21 @@ def cargar_brasil_chunks(chunk_size=200000):
     from load.loader_postgres import get_conn as pg_conn, cargar_pais
     from load.loader_mongo import get_client, cargar_pais_mongo
 
-    COLS = ['num_acidente','data_acidente','uf_acidente','tp_acidente',
-            'fase_dia','cond_meteorologica','latitude_acidente','longitude_acidente',
-            'hora_acidente','qtde_obitos','qtde_feridosilesos','qtde_envolvidos',
-            'bairro_acidente','municipio' if False else 'bairro_acidente']
-
-    COLS_USE = ['num_acidente','data_acidente','uf_acidente','tp_acidente',
-                'latitude_acidente','longitude_acidente','hora_acidente',
-                'qtde_obitos','qtde_feridosilesos','bairro_acidente']
-
     total_sql   = 0
     total_mongo = 0
     chunk_num   = 0
 
+    # Límite de filas crudas para pruebas (ETL_MAX_ROWS=0 → sin límite, carga completa)
+    cap = ETL_MAX_ROWS or 0
+    raw_leidas = 0
+
     client = get_client()
     db = client[MONGO_DB]
 
-    print("   Procesando Acidentes en chunks...")
+    if cap:
+        print(f"   Procesando Acidentes en chunks (ETL_MAX_ROWS={cap:,} → muestra)...")
+    else:
+        print("   Procesando Acidentes en chunks (sin límite)...")
 
     # Nombre canónico del archivo RENAEST (archivo único por accidente)
     archivo_brasil = f'{RAW_PATH}/Acidentes_DadosAbertos_20260412_Brasil.csv'
@@ -91,6 +89,15 @@ def cargar_brasil_chunks(chunk_size=200000):
         chunksize=chunk_size
     ):
         chunk_num += 1
+
+        # Recortar al límite de muestra si está activo ETL_MAX_ROWS
+        if cap:
+            restante = cap - raw_leidas
+            if restante <= 0:
+                break
+            if len(chunk) > restante:
+                chunk = chunk.head(restante)
+        raw_leidas += len(chunk)
 
         # Fecha
         chunk['fecha'] = pd.to_datetime(chunk['data_acidente'], errors='coerce')
