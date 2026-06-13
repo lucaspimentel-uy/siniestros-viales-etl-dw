@@ -204,16 +204,29 @@ def cargar_pais(conn, df, id_fuente, batch_size=5000):
     return insertados, errores
 
 def limpiar_tablas(conn):
-    """Limpia todas las tablas para re-ejecución idempotente."""
+    """Limpia las tablas para re-ejecución idempotente.
+
+    Usa TRUNCATE ... CASCADE: es instantáneo frente al DELETE fila-a-fila (que
+    sobre la carga de producción de 9,26 M tardaba ~15 min) y respeta las FK
+    (accidentes → ubicacion/vehiculo) vía CASCADE.
+
+    NOTA de privilegios: se omite RESTART IDENTITY a propósito. etl_user tiene el
+    privilegio TRUNCATE (rol etl_writer, sql/02_roles.sql) pero NO es dueño de
+    las secuencias SERIAL, y RESTART IDENTITY exige ownership de la secuencia
+    ('must be owner of sequence ...'). Reiniciar los SERIAL no es necesario: son
+    claves surrogate y nada depende de que empiecen en 1. Si se quisiera el
+    RESTART IDENTITY de CLAUDE.md §3.6, habría que correr la limpieza con un rol
+    dueño del esquema (rompe el menor privilegio del ETL).
+    """
     cur = conn.cursor()
-    # DELETE en vez de TRUNCATE — etl_user tiene DELETE pero no TRUNCATE
-    for tabla in ['proyecto.accidentes', 'proyecto.vehiculo',
-                  'proyecto.ubicacion', 'proyecto.rechazados']:
-        cur.execute(f"DELETE FROM {tabla}")
+    cur.execute(
+        "TRUNCATE proyecto.accidentes, proyecto.vehiculo, "
+        "proyecto.ubicacion, proyecto.rechazados CASCADE"
+    )
     conn.commit()
     cur.close()
-    print("🧹 Tablas limpiadas")
-    logging.info("[LOAD_SQL] Tablas limpiadas")
+    print("🧹 Tablas limpiadas (TRUNCATE CASCADE)")
+    logging.info("[LOAD_SQL] Tablas limpiadas (TRUNCATE CASCADE)")
 
 def cargar_todos(datos_transformados, limpiar=False):
     print("\n📥 Iniciando carga en PostgreSQL...")
