@@ -203,6 +203,28 @@ validar rango de todas las coordenadas, y probar un índice parcial.
 
 ---
 
+## Rediseño visual de la interfaz (M7+)
+
+Se rediseñó por completo el "shell" de la aplicación (antes era el chrome de Streamlit
+por defecto), manteniendo intactos contenido, consultas y las 11 secciones:
+
+- **Sistema de diseño** (`dashboard/ui.py`, `inject_css()`): BI corporativo claro —
+  fuente Inter, fondo gris claro, acento institucional `#0B5394`, tarjetas KPI con
+  sombra y borde de acento, charts/tablas como *cards*, jerarquía de subtítulos y
+  blockquotes para las preguntas. Se oculta el chrome de Streamlit (header, toolbar,
+  menú, footer) por `data-testid` estables (válidos en 1.35 y 1.58).
+- **Navegación**: barra **superior horizontal** (`streamlit-option-menu`, pin `0.3.6`
+  compatible con streamlit 1.35) con iconos; reemplaza la sidebar `st.radio`. La info de
+  marca/población/fuentes pasó a un **footer**.
+- **Hero header** por sección (banner azul con título + la pregunta Qx).
+- **KPIs**: tarjetas con delta semántico (verde = baja siniestralidad, rojo = sube).
+
+Verificado con AppTest contra la BD viva (navbar monkeypatcheado por sección): 10/10
+páginas SQL OK; Q9 degrada por Mongo no alcanzable (infra). Capturas del rediseño en
+`docs/capturas/figura_NN_*.png` (Anexo F), tomadas con Playwright sobre el servidor real.
+
+---
+
 ## Confirmación
 
 Las **11 páginas** levantan sin error (verificado con AppTest: *RESULT: ALL PASS*).
