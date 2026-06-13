@@ -11,7 +11,7 @@ ALCANCE: este módulo toca SOLO la capa de presentación (dashboard/). NO altera
 ETL ni la homologación de origen. En producción la gravedad usa el vocabulario
 controlado {fatal, grave, leve, solo_danos}; "solo_danos" unifica dos orígenes
 ("sin lesionados" de UNASEV-UY y "solo daños materiales" de RENAEST-BR) — la
-leyenda usa SIEMPRE el término homologado, nunca "ileso".
+leyenda usa SIEMPRE el término homologado, nunca el valor crudo de origen.
 
 Sin dependencia de streamlit: solo datos y funciones puras (testeables).
 """
