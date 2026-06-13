@@ -1,0 +1,9 @@
+# Configuración de Ruff — Proyecto LIDIA (Siniestros Viales)
+#
+# E402 (module-level import not at top of file) se ignora A PROPÓSITO: cada
+# módulo inserta la raíz del repo en sys.path ANTES de `import config` para
+# resolver la configuración sin rutas absolutas (patrón de bootstrap uniforme
+# en todo el repo). Ese import debe ir necesariamente después de unas pocas
+# líneas de preparación, lo que ruff marcaría como E402.
+[lint]
+ignore = ["E402"]
