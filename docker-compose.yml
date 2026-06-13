@@ -214,6 +214,11 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PYTHONUNBUFFERED: "1"
     volumes:
+      # config.py vive en la raíz (fuera del build context ./etl); se monta en
+      # runtime para que `from config import ...` funcione dentro del contenedor
+      # (mismo caveat que el servicio dashboard). Las variables de docker-compose
+      # ganan igual: config.py carga los .env con override=False.
+      - ./config.py:/app/config.py:ro
       - ./data:/app/data
       - ./logs:/app/logs
       - ./tests:/app/tests
