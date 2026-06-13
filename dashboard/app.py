@@ -33,11 +33,14 @@ from constants import (  # fuente única de verdad visual (ver dashboard/constan
     etiqueta_sev, color_sev, colores_sev,
     color_sev_rgb, fmt_int, fmt_num, fmt_pct,
 )
+import ui  # capa de shell visual (CSS, hero, navbar, footer)
 
 # ── Constantes derivadas de la paleta central (color-blind safe, WCAG AA) ────
 COLORES = colores_sev(GRAVEDADES)  # [fatal, grave, leve, solo_danos]
 
-st.set_page_config(page_title="Siniestros Viales — Grupo 04", page_icon="🚗", layout="wide")
+st.set_page_config(page_title="Siniestros Viales — Grupo 04", page_icon="🚗",
+                   layout="wide", initial_sidebar_state="collapsed")
+ui.inject_css()  # sistema de diseño BI corporativo (oculta chrome, tarjetas, hero)
 
 # ── Conexión PostgreSQL ──────────────────────────────────────────────────
 # Engine SQLAlchemy (con pool): elimina el UserWarning de pandas por usar una
@@ -77,11 +80,8 @@ def tasa(df, col, nuevo):
     return df
 
 def header(titulo, subtitulo=None):
-    """Encabezado uniforme: título + subtítulo (la pregunta Qx) + divisoria sutil."""
-    st.title(titulo)
-    if subtitulo:
-        st.markdown(f"##### {subtitulo}")
-    st.divider()
+    """Encabezado uniforme de sección: banner hero estilizado (ver ui.hero)."""
+    ui.hero(titulo, subtitulo)
 
 def kpi(col, label, value, delta=None, help=None, inverse=True):
     """KPI como tarjeta (contenedor con borde) con delta semántico.
@@ -118,35 +118,30 @@ def leyenda_severidad(sin_dato=False):
                   'border-radius:2px;margin-right:5px;vertical-align:middle"></span>Sin dato</span>')
     st.markdown("**Leyenda:** " + chips, unsafe_allow_html=True)
 
-# ── Sidebar ────────────────────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("## 🚗 Siniestros Viales")
-    st.markdown("**Grupo 04 · LIDIA · UTEC ITR Norte**")
-    st.markdown("Uruguay · Brasil · España (2018–2025)")
-    st.divider()
-    st.markdown("**Población de referencia:**")
-    for p in PAISES:
-        st.markdown(f"- {p}: {fmt_int(POBLACION[p])}")
-    st.divider()
-    pagina = st.radio("📊 Sección", [
-        "🏠 Resumen General",
-        "📈 Evolución Temporal",
-        "🌍 Comparativa por País",
-        "⚠️ Distribución de Gravedad",
-        "🚗 Tipos de Siniestro",
-        "🗺️ Distribución Geográfica",
-        "🌤️ Análisis Climático",
-        "🦠 Impacto COVID-19",
-        "🍷 Indicador WHO — Alcohol",
-        "🗄️ Consulta MongoDB",
-        "✅ Calidad & Cobertura",
-    ])
-    st.divider()
-    # Feedback del filtro de país persistente: las páginas de detalle comparten el
-    # widget key "pais_sel", por lo que la selección se mantiene al cambiar de página.
-    if st.session_state.get("pais_sel"):
-        st.caption(f"🌎 País (detalle): **{st.session_state['pais_sel']}** · persiste entre páginas")
-    st.markdown("🇺🇾 UNASEV · 🇧🇷 RENAEST · 🇪🇸 DGT")
+# ── Navegación: barra superior horizontal (reemplaza la sidebar st.radio) ────
+# Etiqueta corta (navbar) → etiqueta canónica que usan las 11 ramas de más abajo,
+# por lo que el dispatch `if pagina == "…"` no cambia.
+NAV = {
+    "Resumen":     "🏠 Resumen General",
+    "Evolución":   "📈 Evolución Temporal",
+    "Comparativa": "🌍 Comparativa por País",
+    "Gravedad":    "⚠️ Distribución de Gravedad",
+    "Tipos":       "🚗 Tipos de Siniestro",
+    "Geográfica":  "🗺️ Distribución Geográfica",
+    "Clima":       "🌤️ Análisis Climático",
+    "COVID-19":    "🦠 Impacto COVID-19",
+    "WHO/Alcohol": "🍷 Indicador WHO — Alcohol",
+    "MongoDB":     "🗄️ Consulta MongoDB",
+    "Calidad":     "✅ Calidad & Cobertura",
+}
+NAV_ICONS = ["house", "graph-up", "globe-americas", "exclamation-triangle",
+             "car-front", "geo-alt", "cloud-rain", "heart-pulse", "cup-straw",
+             "database", "check2-circle"]
+pagina = NAV[ui.render_navbar(NAV.keys(), icons=NAV_ICONS)]
+
+# Feedback del filtro de país persistente (las páginas comparten key="pais_sel").
+if st.session_state.get("pais_sel"):
+    st.caption(f"🌎 País (detalle): **{st.session_state['pais_sel']}** · persiste entre secciones")
 
 # ══════════════════════════════════════════════════════════════════════════
 # PÁGINA 1 — RESUMEN GENERAL
@@ -1297,3 +1292,6 @@ elif pagina == "✅ Calidad & Cobertura":
     except Exception as e:
         st.error("Error cargando datos de calidad.")
         st.exception(e)
+
+# ── Footer (marca, población de referencia y fuentes; antes en la sidebar) ───
+ui.footer()
