@@ -7,6 +7,8 @@ PLAN_CLAUDE_CODE_EC3*
 # Secretos — NUNCA subir al repositorio
 .env
 config/.env
+config/.env.local
+config/.env.server
 config/keyfile
 
 # Datos crudos (pueden ser pesados)
