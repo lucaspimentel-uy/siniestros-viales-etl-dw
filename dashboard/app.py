@@ -13,20 +13,29 @@ import pandas as pd
 import streamlit as st
 from sqlalchemy import create_engine, text
 
-# Bootstrap: raíz del repo en sys.path para importar `config` (este archivo
-# está en dashboard/ → un nivel bajo la raíz). Sin rutas absolutas.
-_ROOT = str(Path(__file__).resolve().parents[1])
-if _ROOT not in sys.path:
-    sys.path.insert(0, _ROOT)
+# Bootstrap: la raíz del repo (para `config`) y dashboard/ (para `constants`) en
+# sys.path. Este archivo está en dashboard/ → un nivel bajo la raíz. Sin rutas
+# absolutas. Insertar dashboard/ explícitamente hace robusto `import constants`
+# tanto en `streamlit run` como en el harness AppTest.
+_HERE = Path(__file__).resolve().parent          # dashboard/
+_ROOT = str(_HERE.parent)                          # raíz del repo
+for _p in (str(_HERE), _ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 from config import (
     PG_HOST, PG_PORT, PG_DB, PG_USER, PG_PASSWORD,
     MONGO_DB, get_mongo_client,
 )
+from constants import (  # fuente única de verdad visual (ver dashboard/constants.py)
+    GRAVEDADES, POBLACION, PAISES, PLOTLY_TEMPLATE,
+    COLOR_SEVERIDAD, COLOR_PAIS, ETIQUETA_SEVERIDAD,
+    NOTA_BRASIL, NOTA_ESPANA, NOTA_GEO, NOTA_RENAEST_2018, NOTA_COVID, FUENTE,
+    etiqueta_sev, color_sev, colores_sev, etiquetas_sev,
+    color_sev_rgb, fmt_int, fmt_num, fmt_pct,
+)
 
-# ── Constantes ─────────────────────────────────────────────────────────────
-POBLACION  = {"Uruguay": 3_499_451, "Brasil": 213_500_000, "España": 49_687_120}
-GRAVEDADES = ["fatal", "grave", "leve", "solo_danos"]
-COLORES    = ["#C00000", "#ED7D31", "#FFD700", "#70AD47"]  # fatal/grave/leve/solo_danos
+# ── Constantes derivadas de la paleta central (color-blind safe, WCAG AA) ────
+COLORES = colores_sev(GRAVEDADES)  # [fatal, grave, leve, solo_danos]
 
 st.set_page_config(page_title="Siniestros Viales — Grupo 04", page_icon="🚗", layout="wide")
 
@@ -66,6 +75,20 @@ def tasa(df, col, nuevo):
         df[nuevo] = df.apply(
             lambda r: round(r[col] / POBLACION.get(r["pais"], 1) * 100000, 2), axis=1)
     return df
+
+def header(titulo, subtitulo=None):
+    """Encabezado uniforme: título + subtítulo (la pregunta Qx) + divisoria sutil."""
+    st.title(titulo)
+    if subtitulo:
+        st.markdown(f"##### {subtitulo}")
+    st.divider()
+
+def estilo(fig, **kw):
+    """Aplica la plantilla limpia (plotly_white) y márgenes parejos a una figura Plotly."""
+    fig.update_layout(template=PLOTLY_TEMPLATE, margin=dict(l=10, r=10, t=50, b=10))
+    if kw:
+        fig.update_layout(**kw)
+    return fig
 
 # ── Sidebar ────────────────────────────────────────────────────────────────
 with st.sidebar:
@@ -143,7 +166,7 @@ if pagina == "🏠 Resumen General":
         # los 4 colores de COLORES y Streamlit lanzaba StreamlitAPIException.
         st.bar_chart(
             df.set_index("pais")[["pct_fatal", "pct_con_victimas", "pct_sin_victimas"]],
-            color=["#C00000", "#ED7D31", "#70AD47"]
+            color=[COLOR_SEVERIDAD["fatal"], COLOR_SEVERIDAD["grave"], COLOR_SEVERIDAD["solo_danos"]]
         )
 
         st.divider()
@@ -347,7 +370,7 @@ elif pagina == "⚠️ Distribución de Gravedad":
             st.bar_chart(df_h.set_index("hora")["pct_total"])
         with c2:
             st.subheader(f"% fatales por hora — {pais_sel}")
-            st.bar_chart(df_h.set_index("hora")["pct_fatal"], color=["#C00000"])
+            st.bar_chart(df_h.set_index("hora")["pct_fatal"], color=[COLOR_SEVERIDAD["fatal"]])
         st.divider()
 
         st.markdown("> ❓ **Q4:** % de siniestros y fatales por día de semana")
@@ -513,12 +536,7 @@ elif pagina == "🗺️ Distribución Geográfica":
         st.divider()
         st.subheader("Mapa de siniestros")
 
-        COLOR_MAP = {
-            "fatal":      [192, 0,   0,   200],
-            "grave":      [237, 125, 49,  200],
-            "leve":       [255, 215, 0,   200],
-            "solo_danos": [112, 173, 71,  200],
-        }
+        COLOR_MAP = {g: color_sev_rgb(g, 200) for g in GRAVEDADES}
         df_mapa = query("""
             SELECT a.latitud, a.longitud, a.gravedad
             FROM proyecto.accidentes a
@@ -659,7 +677,7 @@ elif pagina == "🦠 Impacto COVID-19":
             lambda r: round(r["total"] / POBLACION.get(r["pais"], 1) * 100000, 2), axis=1)
         df_pivot = df_anual.pivot(index="anio", columns="pais", values="tasa_100k").fillna(0)
 
-        COLORES_PAIS = {"Uruguay": "#2E75B6", "Brasil": "#70AD47", "España": "#ED7D31"}
+        COLORES_PAIS = COLOR_PAIS
 
         st.subheader("Tasa de siniestros / 100k hab. por año")
         st.caption("Zona sombreada: período COVID-19 (2020–2022)")
@@ -766,7 +784,7 @@ elif pagina == "🦠 Impacto COVID-19":
         df_grav["pct"] = (df_grav["total"] / df_grav["tot_periodo"] * 100).round(2)
 
         PERIODO_ORDER = ["Pre-COVID", "Durante COVID", "Post-COVID"]
-        COLOR_GRAV = {"fatal": "#C00000", "grave": "#ED7D31", "leve": "#FFD700", "solo_danos": "#70AD47"}
+        COLOR_GRAV = COLOR_SEVERIDAD
 
         pais_q10 = st.selectbox("País", ["Uruguay", "Brasil", "España"], key="pais_sel")
         df_gp = df_grav[df_grav["pais"] == pais_q10].copy()
@@ -807,7 +825,7 @@ elif pagina == "🍷 Indicador WHO — Alcohol":
     st.caption("JOIN semántico por país + año (sin FK directa). Cobertura WHO: 2018–2022.")
     st.divider()
 
-    COLORES_PAIS = {"Uruguay": "#2E75B6", "Brasil": "#70AD47", "España": "#ED7D31"}
+    COLORES_PAIS = COLOR_PAIS
 
     try:
         with st.spinner("Cruzando siniestralidad con el indicador WHO…"):
@@ -985,8 +1003,7 @@ elif pagina == "🗄️ Consulta MongoDB":
                 filas.append({"lon": c[0], "lat": c[1], "gravedad": d.get("gravedad") or "s/d"})
         if filas:
             dfm = pd.DataFrame(filas)
-            COLOR_MAP = {"fatal": [192,0,0], "grave": [237,125,49],
-                         "leve": [255,215,0], "solo_danos": [112,173,71]}
+            COLOR_MAP = {g: color_sev_rgb(g, 200) for g in GRAVEDADES}
             dfm["color"] = dfm["gravedad"].apply(lambda g: COLOR_MAP.get(g, [46,117,182]))
             st.pydeck_chart(pdk.Deck(
                 layers=[pdk.Layer("ScatterplotLayer", data=dfm,
@@ -1040,11 +1057,19 @@ elif pagina == "🗄️ Consulta MongoDB":
         if res_grav:
             df_g = pd.DataFrame([{"pais": r["_id"]["pais"], "gravedad": r["_id"]["gravedad"],
                                   "total": r["total"]} for r in res_grav])
-            pais_m = st.selectbox("País", ["Uruguay", "Brasil", "España"], key="pais_sel")
+            pais_m = st.selectbox("País", PAISES, key="pais_sel")
             df_gf = df_g[df_g["pais"] == pais_m].copy()
             df_gf["pct"] = (df_gf["total"] / df_gf["total"].sum() * 100).round(2)
             orden = [g for g in GRAVEDADES if g in set(df_gf["gravedad"])]
-            st.bar_chart(df_gf.set_index("gravedad").reindex(orden)["pct"], color="#C00000")
+            df_gf = df_gf.set_index("gravedad").reindex(orden).reset_index()
+            import plotly.graph_objects as go_m
+            fig_gm = go_m.Figure(go_m.Bar(
+                x=[etiqueta_sev(g) for g in df_gf["gravedad"]], y=df_gf["pct"],
+                marker_color=colores_sev(df_gf["gravedad"]),
+                customdata=df_gf["total"],
+                hovertemplate="%{x}<br>%{y:.2f}% · n=%{customdata:,}<extra></extra>"))
+            estilo(fig_gm, xaxis_title="", yaxis_title="% de siniestros del país", height=340)
+            st.plotly_chart(fig_gm, use_container_width=True)
 
         # ── Cobertura geoespacial por país ─────────────────────────────────
         st.divider()
