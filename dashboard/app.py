@@ -83,6 +83,17 @@ def header(titulo, subtitulo=None):
         st.markdown(f"##### {subtitulo}")
     st.divider()
 
+def kpi(col, label, value, delta=None, help=None, inverse=True):
+    """KPI como tarjeta (contenedor con borde) con delta semántico.
+
+    En siniestralidad **bajar es bueno**, por eso `inverse=True`: una variación
+    negativa se pinta verde y una positiva roja. El signo (+/−) y la flecha de
+    st.metric aportan canales NO cromáticos (no se depende solo del color).
+    """
+    with col.container(border=True):
+        st.metric(label, value, delta=delta,
+                  delta_color=("inverse" if inverse else "normal"), help=help)
+
 def estilo(fig, **kw):
     """Plantilla limpia (plotly_white) + márgenes parejos + formato numérico es-UY.
 
@@ -161,15 +172,29 @@ if pagina == "🏠 Resumen General":
         fat_g   = int(df["fatales"].sum())
         pct_f   = round(fat_g / total_g * 100, 2)
 
-        c1, c2, c3, c4 = st.columns(4)
-        with c1.container(border=True):
-            st.metric("Total siniestros", fmt_int(total_g))
-        with c2.container(border=True):
-            st.metric("% Fatales (global)", fmt_pct(pct_f, 2))
-        with c3.container(border=True):
-            st.metric("Máx. tasa siniestros", f"{fmt_num(df['siniestros_100k'].max(), 1)} /100k")
-        with c4.container(border=True):
-            st.metric("Máx. tasa fatales", f"{fmt_num(df['fatales_100k'].max(), 2)} /100k")
+        # Tendencia interanual sobre el último año comparable entre las 3 fuentes
+        # (2024: España cierra en 2024 y 2025 es parcial → se excluye del delta).
+        df_yr = query("""
+            SELECT anio, SUM(total) AS total, SUM(fatal) AS fatal
+            FROM proyecto.mv_acc_anio_pais
+            WHERE anio BETWEEN 2018 AND 2024
+            GROUP BY anio ORDER BY anio
+        """)
+        y_last = int(df_yr["anio"].max())
+        y_prev = y_last - 1
+        r_l = df_yr[df_yr["anio"] == y_last].iloc[0]
+        r_p = df_yr[df_yr["anio"] == y_prev].iloc[0]
+        t_l, t_p = int(r_l["total"]), int(r_p["total"])
+        pf_l = round(r_l["fatal"] / r_l["total"] * 100, 2)
+        pf_p = round(r_p["fatal"] / r_p["total"] * 100, 2)
+
+        c1, c2, c3, c4 = st.columns(4, gap="medium")
+        kpi(c1, "Total siniestros (2018–2025)", fmt_int(total_g))
+        kpi(c2, "% Fatal (global)", fmt_pct(pct_f, 2))
+        kpi(c3, f"Siniestros {y_last}", fmt_int(t_l), delta=t_l - t_p,
+            help=f"Variación vs {y_prev} (verde = baja siniestralidad, rojo = sube)")
+        kpi(c4, f"% Fatal {y_last}", fmt_pct(pf_l, 2), delta=round(pf_l - pf_p, 2),
+            help=f"Variación en puntos porcentuales vs {y_prev} (verde = baja, rojo = sube)")
 
         st.divider()
         c1, c2 = st.columns(2)
@@ -834,6 +859,21 @@ elif pagina == "🦠 Impacto COVID-19":
             ORDER BY a.pais, a.anio
         """, params={"br_solo_2019": br_solo_2019})
         df_dis_piv = df_dis.pivot(index="anio", columns="pais", values="indice_pct").fillna(0)
+
+        # KPIs: el choque inicial de 2020 vs. baseline, por país (delta semántico:
+        # negativo = menos siniestros que el baseline = verde).
+        if 2020 in df_dis_piv.index and 2020 in df_pivot.index:
+            st.markdown("**Choque inicial 2020: tasa/100k y disrupción vs. baseline 2018–2019**")
+            dis_2020 = df_dis_piv.loc[2020]
+            paises_k = [p for p in PAISES if p in dis_2020.index]
+            kcols = st.columns(len(paises_k), gap="medium")
+            for kc, p in zip(kcols, paises_k):
+                tasa_2020 = round(float(df_pivot.loc[2020, p]), 1)
+                disrupcion = round(float(dis_2020[p]), 1)
+                kpi(kc, f"{p} · 2020", f"{fmt_num(tasa_2020, 1)} /100k", delta=disrupcion,
+                    help="Δ = disrupción 2020 vs. promedio 2018–2019, en % "
+                         "(verde = menos siniestros, rojo = más)")
+
         fig2 = go.Figure()
         for pais in df_dis_piv.columns:
             fig2.add_trace(go.Bar(
