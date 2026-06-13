@@ -1,0 +1,22 @@
+# Configuración de Streamlit — Dashboard Siniestros Viales (Proyecto LIDIA)
+# Tema institucional aplicado a las 11 secciones del dashboard.
+# Streamlit lee este archivo desde el CWD donde se invoca `streamlit run`
+# (la raíz del repo: `streamlit run dashboard/app.py`).
+# Nota Docker: el build context del servicio `dashboard` es ./dashboard, por lo
+# que esta carpeta no entra en la imagen. Para que el tema aplique en contenedor,
+# copiar este archivo a dashboard/.streamlit/ o mover el build context a la raíz
+# (mismo caveat que config.py — ver memoria project-config-central).
+
+[theme]
+base = "light"
+primaryColor = "#0B5394"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F6F8"
+textColor = "#1F2937"
+font = "sans serif"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
