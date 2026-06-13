@@ -16,11 +16,18 @@ Reglas por fuente:
   DGT (ES)     → TOTAL_MU24H→fatal | TOTAL_HG24H→grave | TOTAL_HL24H→leve | resto→solo_danos
 """
 
+import sys
+import logging
+from pathlib import Path
+
 import pandas as pd
 import numpy as np
-import logging
-import os
-from dotenv import load_dotenv
+
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/transform/).
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import LOG_DIR
 
 # Singleton: el Transformer pyproj es caro de instanciar — se crea una sola vez
 _TRANSFORMER_UY = None
@@ -32,11 +39,8 @@ def _get_transformer_uy():
         _TRANSFORMER_UY = Transformer.from_crs("epsg:32721", "epsg:4326", always_xy=True)
     return _TRANSFORMER_UY
 
-load_dotenv('/app/config/.env')
-LOG_PATH = os.getenv('LOG_PATH', '/app/logs')
-
 logging.basicConfig(
-    filename=LOG_PATH + '/etl.log',
+    filename=str(LOG_DIR / 'etl.log'),
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )

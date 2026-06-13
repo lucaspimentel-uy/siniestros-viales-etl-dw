@@ -4,27 +4,22 @@ Grupo 04 · LIDIA · UTEC ITR Norte
 Consulta datos meteorológicos históricos para cada combinación única
 lat/lon + fecha + hora y los guarda en condicion_climatica.
 """
-import requests
-import psycopg2
-import pandas as pd
+import sys
 import time
 import logging
-import os
-from dotenv import load_dotenv
+from pathlib import Path
 
-load_dotenv('/app/config/.env')
+import requests
+import pandas as pd
 
-DB_CONFIG = {
-    'host':     os.getenv('PG_HOST'),
-    'port':     int(os.getenv('PG_PORT', 5432)),
-    'user':     os.getenv('PG_USER'),
-    'password': os.getenv('PG_PASSWORD'),
-    'dbname':   os.getenv('PG_DB'),
-}
-LOG_PATH = os.getenv('LOG_PATH', '/app/logs')
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/enrich/).
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import get_pg_conn, OPENMETEO_BASE_URL, LOG_DIR
 
 logging.basicConfig(
-    filename=LOG_PATH + '/clima.log',
+    filename=str(LOG_DIR / 'clima.log'),
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
@@ -45,7 +40,7 @@ WMO_TRADUCCION = {
 def consultar_openmeteo(lat, lon, fecha):
     """Consulta Open-Meteo para un día completo (24 horas)."""
     url = (
-        f"https://archive-api.open-meteo.com/v1/archive?"
+        f"{OPENMETEO_BASE_URL}?"
         f"latitude={lat}&longitude={lon}&"
         f"start_date={fecha}&end_date={fecha}&"
         f"hourly=temperature_2m,precipitation,wind_speed_10m,weather_code"
@@ -121,7 +116,7 @@ def actualizar_accidentes(conn, lat, lon, fecha, hora, id_clima):
 
 def enriquecer_pais(pais, max_combinaciones=None):
     """Enriquece todos los accidentes de un país con datos climáticos."""
-    conn = psycopg2.connect(**DB_CONFIG)
+    conn = get_pg_conn()
     # Deshabilitar parallel workers — evita ENOSPC en /dev/shm del contenedor Docker
     conn.cursor().execute("SET max_parallel_workers_per_gather = 0")
     conn.commit()
@@ -182,7 +177,7 @@ def enriquecer_pais(pais, max_combinaciones=None):
             errores += 1
             continue
 
-        conn = psycopg2.connect(**DB_CONFIG)
+        conn = get_pg_conn()
         id_clima = guardar_clima(conn, clima)
         n_act = actualizar_accidentes(conn, lat, lon, fecha, hora, id_clima)
         conn.close()
@@ -205,7 +200,7 @@ def ejecutar_enriquecimiento():
     enriquecer_pais('Uruguay', max_combinaciones=2000)
 
     # Resumen final
-    conn = psycopg2.connect(**DB_CONFIG)
+    conn = get_pg_conn()
     cur = conn.cursor()
     cur.execute("SET max_parallel_workers_per_gather = 0")
     cur.execute("""

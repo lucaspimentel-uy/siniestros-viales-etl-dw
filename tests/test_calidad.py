@@ -17,24 +17,20 @@ Ejecutar:
 """
 
 import os
+import sys
+from pathlib import Path
+
 import pytest
 import psycopg2
 from pymongo import MongoClient
-from dotenv import load_dotenv
 
 # ----------------------------------------------------------------
-# Carga de variables de entorno
+# Carga de variables de entorno (centralizada en config.py)
 # ----------------------------------------------------------------
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-for _env_path in [
-    os.path.join(_ROOT, ".env"),
-    "/app/config/.env",
-    "/app/.env",
-]:
-    if os.path.exists(_env_path):
-        load_dotenv(_env_path)
-        break
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import config  # noqa: F401  (importarlo carga config/.env.<perfil>)
 
 # ----------------------------------------------------------------
 # Vocabulario controlado

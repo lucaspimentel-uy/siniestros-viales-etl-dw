@@ -3,21 +3,14 @@ geocodificar_espana.py
 Asigna coordenadas a accidentes de España usando centroide de provincia.
 52 provincias → Nominatim → UPDATE en PostgreSQL.
 """
-import time
-import requests
-import psycopg2
-import os
-from dotenv import load_dotenv
+import sys
+from pathlib import Path
 
-load_dotenv('/app/config/.env')
-
-DB_CONFIG = {
-    'host':     os.getenv('PG_HOST'),
-    'port':     int(os.getenv('PG_PORT', 5432)),
-    'user':     os.getenv('PG_USER'),
-    'password': os.getenv('PG_PASSWORD'),
-    'dbname':   os.getenv('PG_DB'),
-}
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/geocode/).
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import get_pg_conn
 
 # Coordenadas de capitales/centroides de provincias españolas
 # Usamos tabla hardcodeada para evitar depender de Nominatim
@@ -77,7 +70,7 @@ COORDS_PROVINCIAS = {
 }
 
 def geocodificar_espana():
-    conn = psycopg2.connect(**DB_CONFIG)
+    conn = get_pg_conn()
     cur = conn.cursor()
 
     # Obtener regiones únicas de España sin coordenadas

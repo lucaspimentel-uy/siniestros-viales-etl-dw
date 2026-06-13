@@ -5,33 +5,23 @@ Uruguay · Brasil · España (2018–2025)
 Modelo nuevo: gravedad {fatal | grave | leve | solo_danos} en tabla accidentes.
 """
 
-import os
+import sys
+from pathlib import Path
+from urllib.parse import quote_plus
+
 import pandas as pd
 import streamlit as st
-from pymongo import MongoClient
-from urllib.parse import quote_plus
 from sqlalchemy import create_engine, text
-from dotenv import load_dotenv
 
-# Cargar .env desde la raíz del proyecto o desde /app/config/.env (servidor)
-for _env_path in [
-    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"),
-    "/app/config/.env",
-    "/app/.env",
-]:
-    if os.path.exists(_env_path):
-        load_dotenv(_env_path)
-        break
-
-# ── Credenciales desde variables de entorno (sin fallbacks con contraseñas) ─
-PG_HOST = os.getenv("PG_HOST", "postgres")
-PG_PORT = os.getenv("PG_PORT", "5432")
-PG_USER = os.getenv("PG_USER", "dashboard_user")
-PG_PASS = os.getenv("PG_PASSWORD")
-PG_DB   = os.getenv("PG_DB", "siniestros_db")
-
-MONGO_URI = os.getenv("MONGO_URI")
-MONGO_DB  = os.getenv("MONGO_DB", "siniestros_nosql")
+# Bootstrap: raíz del repo en sys.path para importar `config` (este archivo
+# está en dashboard/ → un nivel bajo la raíz). Sin rutas absolutas.
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import (
+    PG_HOST, PG_PORT, PG_DB, PG_USER, PG_PASSWORD,
+    MONGO_DB, get_mongo_client,
+)
 
 # ── Constantes ─────────────────────────────────────────────────────────────
 POBLACION  = {"Uruguay": 3_499_451, "Brasil": 213_500_000, "España": 49_687_120}
@@ -46,7 +36,7 @@ st.set_page_config(page_title="Siniestros Viales — Grupo 04", page_icon="🚗"
 # restricción de /dev/shm del entorno Docker (ver §4.2.6).
 @st.cache_resource
 def get_engine():
-    url = (f"postgresql+psycopg2://{PG_USER}:{quote_plus(PG_PASS or '')}"
+    url = (f"postgresql+psycopg2://{PG_USER}:{quote_plus(PG_PASSWORD or '')}"
            f"@{PG_HOST}:{PG_PORT}/{PG_DB}")
     return create_engine(
         url, pool_pre_ping=True,
@@ -56,7 +46,7 @@ def get_engine():
 # ── Conexión MongoDB (cliente reutilizable + agregaciones cacheadas) ───────
 @st.cache_resource
 def get_mongo():
-    return MongoClient(MONGO_URI, serverSelectionTimeoutMS=8000)
+    return get_mongo_client(serverSelectionTimeoutMS=8000)
 
 @st.cache_data(ttl=3600, show_spinner="Agregando en MongoDB…")
 def mongo_agg(coll, pipeline):

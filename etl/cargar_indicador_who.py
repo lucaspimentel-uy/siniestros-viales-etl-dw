@@ -6,24 +6,25 @@ Idempotente: usa INSERT ... ON CONFLICT DO UPDATE.
 Ejecutar después de que init.sql y ddl_indicador_who.sql ya corrieron.
 """
 
+import sys
 import logging
-import os
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
-import psycopg2
-from dotenv import load_dotenv
 
-load_dotenv()
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/).
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import get_pg_conn, RAW_PATH, LOG_LEVEL
 
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO"),
+    level=LOG_LEVEL,
     format="%(asctime)s [WHO] %(levelname)s — %(message)s",
 )
 log = logging.getLogger(__name__)
 
-RAW_PATH = os.getenv("RAW_PATH", "data/raw")
 CSV_FILENAME = "EE6F72A_ALL_LATEST_WHO.csv"
 
 INDICATOR_CODE = "SA_0000001688"
@@ -54,13 +55,7 @@ DO UPDATE SET
 
 
 def _pg_conn():
-    return psycopg2.connect(
-        host=os.getenv("PG_HOST", "localhost"),
-        port=int(os.getenv("PG_PORT", 5432)),
-        dbname=os.getenv("PG_DB", "siniestros_db"),
-        user=os.getenv("PG_USER", "siniestros_user"),
-        password=os.getenv("PG_PASSWORD", ""),
-    )
+    return get_pg_conn()
 
 
 def cargar_indicador_who():

@@ -26,20 +26,17 @@ import random
 import re
 from pathlib import Path
 
-import pandas as pd
 import psycopg2
 from pymongo import MongoClient
-from dotenv import load_dotenv
 
-# ── Paths y entorno ────────────────────────────────────────────────────────
-BASE_DIR = Path(__file__).resolve().parent.parent
-for _env in [BASE_DIR / ".env", BASE_DIR / "config" / ".env", Path("/app/config/.env")]:
-    if _env.exists():
-        load_dotenv(_env)
-        break
+# ── Paths y entorno (centralizados en config.py) ───────────────────────────
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import config  # carga config/.env.<perfil> al importar
 
-LOG_PATH = Path(os.getenv("LOG_PATH", str(BASE_DIR / "logs")))
-LOG_PATH.mkdir(exist_ok=True)
+LOG_PATH = config.LOG_DIR
+LOG_PATH.mkdir(parents=True, exist_ok=True)
 
 # ── Logging con prefijo [PERF] ─────────────────────────────────────────────
 logging.basicConfig(

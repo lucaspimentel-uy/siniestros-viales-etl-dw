@@ -1,27 +1,18 @@
-import pandas as pd
-import psycopg2
-import os
+import sys
 import logging
 import time
-from pymongo import MongoClient
-from dotenv import load_dotenv
+from pathlib import Path
 
-load_dotenv('/app/config/.env')
+import pandas as pd
 
-DB_CONFIG = {
-    'host':     os.getenv('PG_HOST'),
-    'port':     int(os.getenv('PG_PORT', 5432)),
-    'user':     os.getenv('PG_USER'),
-    'password': os.getenv('PG_PASSWORD'),
-    'dbname':   os.getenv('PG_DB'),
-}
-
-MONGO_URI = os.getenv('MONGO_URI')
-MONGO_DB  = os.getenv('MONGO_DB')
-LOG_PATH  = os.getenv('LOG_PATH', '/app/logs')
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/cdc/).
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import get_pg_conn, get_mongo_client, MONGO_DB, LOG_DIR
 
 logging.basicConfig(
-    filename=LOG_PATH + '/cdc.log',
+    filename=str(LOG_DIR / 'cdc.log'),
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
@@ -65,7 +56,6 @@ def actualizar_control(conn, pais, ultima_fecha, registros):
 
 def carga_incremental_sql(conn, df, pais, id_fuente):
     from load.loader_postgres import cargar_pais
-    import numpy as np
 
     ultima_fecha = get_ultima_fecha(conn, pais)
 
@@ -157,8 +147,8 @@ def ejecutar_cdc(datos_transformados):
     logging.info("=== INICIO CDC ===")
     inicio = time.time()
 
-    conn   = psycopg2.connect(**DB_CONFIG)
-    client = MongoClient(MONGO_URI)
+    conn   = get_pg_conn()
+    client = get_mongo_client()
     db     = client[MONGO_DB]
 
     crear_tabla_control(conn)

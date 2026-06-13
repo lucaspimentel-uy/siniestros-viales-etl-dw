@@ -2,13 +2,19 @@
 main_por_pais.py — Pipeline completo país por país
 Brasil usa staging en PostgreSQL para evitar OOM con archivos grandes.
 """
+import sys
 import gc
-import os
 import time
 import datetime
+from pathlib import Path
+
 import pandas as pd
-from dotenv import load_dotenv
-load_dotenv('/app/config/.env')
+
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/).
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import MONGO_DB, ETL_MAX_ROWS
 
 def _ts():
     return datetime.datetime.now().strftime('%H:%M:%S')
@@ -21,7 +27,7 @@ def _lap(label, t0):
 _INICIO_TOTAL = time.perf_counter()
 print(f"\n{'='*60}")
 print(f"INICIO main_por_pais.py  [{_ts()}]")
-print(f"ETL_MAX_ROWS={os.getenv('ETL_MAX_ROWS','0')} (0=sin límite)")
+print(f"ETL_MAX_ROWS={ETL_MAX_ROWS} (0=sin límite)")
 print(f"{'='*60}\n")
 
 from extract.extractor import extraer_uruguay, extraer_espana
@@ -29,8 +35,6 @@ from transform.transformer import transformar_uruguay, transformar_espana
 from extract.extract_brasil_chunks import cargar_brasil_chunks
 from load.loader_postgres import get_conn, cargar_fuentes, cargar_pais, limpiar_tablas, cargar_rechazados
 from load.loader_mongo import get_client, cargar_pais_mongo, crear_indices
-
-MONGO_DB = os.getenv('MONGO_DB')
 
 # ── Inicializar bases ──────────────────────────────────────────────────────
 conn = get_conn()

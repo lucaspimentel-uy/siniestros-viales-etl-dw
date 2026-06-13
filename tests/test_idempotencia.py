@@ -18,19 +18,19 @@ Ejecutar:
 """
 
 import os
+import sys
 import datetime
 import random
+from pathlib import Path
+
 import pytest
 import psycopg2
 from psycopg2.extras import execute_values
-from dotenv import load_dotenv
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-for _env in [os.path.join(_ROOT, ".env"), "/app/config/.env", "/app/.env"]:
-    if os.path.exists(_env):
-        load_dotenv(_env)
-        break
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+import config  # noqa: F401  (importarlo carga config/.env.<perfil>)
 
 random.seed(42)
 

@@ -3,34 +3,27 @@ extract_brasil_chunks.py — Brasil usando solo Acidentes_DadosAbertos
 Cada fila = 1 accidente con totales de víctimas agregados.
 Se procesa en chunks de 200k para evitar OOM.
 """
-import pandas as pd
-import psycopg2
+import sys
 import gc
-import os
-import re
 import logging
-from dotenv import load_dotenv
+from pathlib import Path
 
-load_dotenv('/app/config/.env')
+import pandas as pd
 
-DB_CONFIG = {
-    'host':     os.getenv('PG_HOST'),
-    'port':     int(os.getenv('PG_PORT', 5432)),
-    'user':     os.getenv('PG_USER'),
-    'password': os.getenv('PG_PASSWORD'),
-    'dbname':   os.getenv('PG_DB'),
-}
-RAW_PATH = os.getenv('RAW_PATH', '/app/data/raw')
-LOG_PATH  = os.getenv('LOG_PATH', '/app/logs')
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/extract/).
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import get_pg_conn, RAW_PATH, MONGO_DB, LOG_DIR
 
 logging.basicConfig(
-    filename=LOG_PATH + '/etl.log',
+    filename=str(LOG_DIR / 'etl.log'),
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
 
 def get_conn():
-    return psycopg2.connect(**DB_CONFIG)
+    return get_pg_conn()
 
 def normalizar_gravedad_br(obitos, feridos):
     """Deriva gravedad RENAEST — LIMITACIÓN: BR no distingue grave/leve → grave=NULL."""
@@ -67,10 +60,9 @@ UF_REGIAO = {
 }
 
 def cargar_brasil_chunks(chunk_size=200000):
-    from load.loader_postgres import get_conn as pg_conn, cargar_pais, cargar_fuentes
+    from load.loader_postgres import get_conn as pg_conn, cargar_pais
     from load.loader_mongo import get_client, cargar_pais_mongo
 
-    MONGO_DB = os.getenv('MONGO_DB')
     COLS = ['num_acidente','data_acidente','uf_acidente','tp_acidente',
             'fase_dia','cond_meteorologica','latitude_acidente','longitude_acidente',
             'hora_acidente','qtde_obitos','qtde_feridosilesos','qtde_envolvidos',

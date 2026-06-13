@@ -1,30 +1,26 @@
-import pandas as pd
-import psycopg2
-from psycopg2.extras import execute_values
-import os
+import sys
 import logging
+from pathlib import Path
+
+import pandas as pd
 import numpy as np
-from dotenv import load_dotenv
+from psycopg2.extras import execute_values
 
-load_dotenv('/app/config/.env')
+# Bootstrap: raíz del repo en sys.path para poder importar `config` sin rutas
+# absolutas (este archivo está en etl/load/ → dos niveles bajo la raíz).
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import get_pg_conn, LOG_DIR
 
-DB_CONFIG = {
-    'host':     os.getenv('PG_HOST'),
-    'port':     int(os.getenv('PG_PORT', 5432)),
-    'user':     os.getenv('PG_USER'),
-    'password': os.getenv('PG_PASSWORD'),
-    'dbname':   os.getenv('PG_DB'),
-}
-
-LOG_PATH = os.getenv('LOG_PATH', '/app/logs')
 logging.basicConfig(
-    filename=LOG_PATH + '/etl.log',
+    filename=str(LOG_DIR / 'etl.log'),
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
 
 def get_conn():
-    return psycopg2.connect(**DB_CONFIG)
+    return get_pg_conn()
 
 def limpiar(valor):
     """Convierte tipos numpy a tipos nativos de Python."""

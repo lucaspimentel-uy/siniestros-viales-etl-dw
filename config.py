@@ -3,8 +3,8 @@ config.py — Configuración centralizada del proyecto LIDIA (Siniestros Viales)
 UTEC ITR Norte 2026 · Lucas Pimentel · Víctor Uría · Boris Furtado
 
 Punto ÚNICO de carga de variables de entorno y construcción de conexiones.
-Reemplaza los antiguos `load_dotenv('/app/config/.env')` dispersos por el repo
-y elimina toda ruta absoluta del código: todo se resuelve relativo a BASE_DIR.
+Reemplaza los antiguos load_dotenv con ruta absoluta del servidor dispersos por
+el repo y elimina toda ruta absoluta del código: todo se resuelve vía BASE_DIR.
 
 Perfiles por entorno (variable APP_ENV):
     local   → desarrollo en la máquina del equipo (Windows)        [por defecto]

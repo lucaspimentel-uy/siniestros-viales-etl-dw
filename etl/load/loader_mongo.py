@@ -1,24 +1,24 @@
-import pandas as pd
-import os
+import sys
 import logging
+from pathlib import Path
+
+import pandas as pd
 import numpy as np
-from pymongo import MongoClient
-from dotenv import load_dotenv
 
-load_dotenv('/app/config/.env')
-
-MONGO_URI = os.getenv('MONGO_URI')
-MONGO_DB  = os.getenv('MONGO_DB', 'grp04db')
-LOG_PATH  = os.getenv('LOG_PATH', '/app/logs')
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/load/).
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import get_mongo_client, MONGO_DB, LOG_DIR
 
 logging.basicConfig(
-    filename=LOG_PATH + '/etl.log',
+    filename=str(LOG_DIR / 'etl.log'),
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
 
 def get_client():
-    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
+    client = get_mongo_client(serverSelectionTimeoutMS=5000)
     client.server_info()
     print("✅ Conectado a MongoDB")
     return client

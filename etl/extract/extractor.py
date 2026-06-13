@@ -11,18 +11,21 @@ Brasil pesa 2.5 GB — extraer_brasil() devuelve solo la ruta.
 La lectura en chunks la hace extract_brasil_chunks.py directamente.
 """
 
-import pandas as pd
 import os
+import sys
 import logging
-from dotenv import load_dotenv
+from pathlib import Path
 
-load_dotenv('/app/config/.env')
+import pandas as pd
 
-RAW_PATH = os.getenv('RAW_PATH', '/app/data/raw')
-LOG_PATH  = os.getenv('LOG_PATH', '/app/logs')
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/extract/).
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import RAW_PATH, ETL_MAX_ROWS, LOG_DIR
 
 logging.basicConfig(
-    filename=LOG_PATH + '/etl.log',
+    filename=str(LOG_DIR / 'etl.log'),
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
@@ -38,7 +41,7 @@ def extraer_uruguay():
     """
     try:
         path = f'{RAW_PATH}/uru_siniestros_unificado.csv'
-        max_rows = int(os.getenv('ETL_MAX_ROWS', 0)) or None
+        max_rows = ETL_MAX_ROWS or None
         df = pd.read_csv(path, encoding='latin-1', sep=',', low_memory=False, nrows=max_rows)
         df['pais'] = 'Uruguay'
         logging.info(f"[EXTRACT] Uruguay: {len(df)} registros, {df.shape[1]} columnas")
@@ -75,7 +78,7 @@ def extraer_brasil():
     print(f"   ⚠️  Archivo de 2.5 GB — usar main_por_pais.py para carga por chunks.")
 
     # ETL_MAX_ROWS tiene prioridad; si no está, usa ETL_BRASIL_MAX_ROWS
-    max_rows = int(os.getenv('ETL_MAX_ROWS', 0)) or int(os.getenv('ETL_BRASIL_MAX_ROWS', 500_000))
+    max_rows = ETL_MAX_ROWS or int(os.getenv('ETL_BRASIL_MAX_ROWS', 500_000))
     print(f"   Leyendo muestra de {max_rows:,} filas para main.py...")
     try:
         df = pd.read_csv(
@@ -104,7 +107,7 @@ def extraer_espana():
     """
     try:
         path = f'{RAW_PATH}/espana_unificado.csv'
-        max_rows = int(os.getenv('ETL_MAX_ROWS', 0)) or None
+        max_rows = ETL_MAX_ROWS or None
         df = pd.read_csv(path, encoding='latin-1', sep=',', low_memory=False, nrows=max_rows)
         df['pais'] = 'España'
         logging.info(f"[EXTRACT] España: {len(df)} registros, {df.shape[1]} columnas")

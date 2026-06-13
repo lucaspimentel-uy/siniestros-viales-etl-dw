@@ -1,14 +1,16 @@
 import sys
-import os
 import logging
 import time
-from dotenv import load_dotenv
+from pathlib import Path
 
-load_dotenv('/app/config/.env')
-LOG_PATH = os.getenv('LOG_PATH', '/app/logs')
+# Bootstrap: raíz del repo en sys.path (este archivo está en etl/).
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from config import LOG_DIR
 
 logging.basicConfig(
-    filename=LOG_PATH + '/etl.log',
+    filename=str(LOG_DIR / 'etl.log'),
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
