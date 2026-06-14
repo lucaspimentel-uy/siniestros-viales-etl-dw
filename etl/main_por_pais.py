@@ -24,28 +24,37 @@ def _lap(label, t0):
     print(f"   ⏱  {label}: {elapsed:.1f}s")
     return elapsed
 
+# Default: UPSERT idempotente por clave natural. --rebuild = TRUNCATE+recarga.
+REBUILD = '--rebuild' in sys.argv
+
 _INICIO_TOTAL = time.perf_counter()
 print(f"\n{'='*60}")
 print(f"INICIO main_por_pais.py  [{_ts()}]")
+print(f"Modo: {'REBUILD (TRUNCATE+recarga)' if REBUILD else 'UPSERT idempotente'}")
 print(f"ETL_MAX_ROWS={ETL_MAX_ROWS} (0=sin límite)")
 print(f"{'='*60}\n")
 
 from extract.extractor import extraer_uruguay, extraer_espana
 from transform.transformer import transformar_uruguay, transformar_espana
 from extract.extract_brasil_chunks import cargar_brasil_chunks
-from load.loader_postgres import get_conn, cargar_fuentes, cargar_pais, limpiar_tablas, cargar_rechazados
+from load.loader_postgres import (get_conn, cargar_fuentes, cargar_pais,
+                                  limpiar_tablas, cargar_rechazados, refrescar_matviews)
 from load.loader_mongo import get_client, cargar_pais_mongo, crear_indices
 
 # ── Inicializar bases ──────────────────────────────────────────────────────
 conn = get_conn()
-limpiar_tablas(conn)
+if REBUILD:
+    limpiar_tablas(conn)
 cargar_fuentes(conn)
 conn.close()
 
 client = get_client()
 db = client[MONGO_DB]
-db['accidentes'].drop()
-print("🧹 Tablas y colección limpiadas\n")
+if REBUILD:
+    db['accidentes'].drop()
+    print("🧹 Tablas y colección limpiadas (rebuild)\n")
+else:
+    print("♻️  Modo UPSERT: no se borra nada (reconciliación por clave natural)\n")
 
 rechazados_total = []
 
@@ -117,11 +126,13 @@ del df_es; gc.collect()
 crear_indices(db)
 
 # ══════════════════════════════════════════════════════════════════
-# RECHAZADOS
+# RECHAZADOS + REFRESH MATVIEWS
 # ══════════════════════════════════════════════════════════════════
 conn = get_conn()
-df_rech = pd.concat([r for r in rechazados_total if len(r) > 0], ignore_index=True)
+_rech = [r for r in rechazados_total if len(r) > 0]
+df_rech = pd.concat(_rech, ignore_index=True) if _rech else pd.DataFrame()
 cargar_rechazados(conn, df_rech)
+refrescar_matviews(conn)
 conn.close()
 client.close()
 

@@ -14,14 +14,19 @@ CREATE SCHEMA IF NOT EXISTS proyecto;
 
 CREATE TABLE IF NOT EXISTS proyecto.vehiculo (
     id_vehiculo   SERIAL PRIMARY KEY,
-    tipo_vehiculo VARCHAR(100)
+    tipo_vehiculo VARCHAR(100),
+    -- Dimensión deduplicada: una fila por tipo. Habilita get-or-create idempotente.
+    CONSTRAINT uq_vehiculo_tipo UNIQUE (tipo_vehiculo)
 );
 
 CREATE TABLE IF NOT EXISTS proyecto.ubicacion (
     id_ubicacion SERIAL PRIMARY KEY,
     pais         VARCHAR(50),
     region       VARCHAR(100),
-    municipio    VARCHAR(100)
+    municipio    VARCHAR(100),
+    -- Dimensión deduplicada: una fila por (pais,region,municipio). NULLS NOT
+    -- DISTINCT (PG15) trata los NULL como iguales para que la dedup sea total.
+    CONSTRAINT uq_ubicacion_geo UNIQUE NULLS NOT DISTINCT (pais, region, municipio)
 );
 
 CREATE TABLE IF NOT EXISTS proyecto.condicion_climatica (
@@ -37,7 +42,10 @@ CREATE TABLE IF NOT EXISTS proyecto.condicion_climatica (
     nubosidad_pct         DECIMAL(5,2),
     codigo_wmo            INT,
     estado_climatico      VARCHAR(40),
-    timestamp_consulta    TIMESTAMP
+    timestamp_consulta    TIMESTAMP,
+    -- Clave natural del clima: una fila por (lat,lon,fecha,hora). Hace el
+    -- enriquecimiento Open-Meteo idempotente (upsert en vez de insertar duplicados).
+    CONSTRAINT uq_clima_punto_hora UNIQUE NULLS NOT DISTINCT (latitud, longitud, fecha, hora)
 );
 
 CREATE TABLE IF NOT EXISTS proyecto.fuente_dato (
@@ -64,6 +72,11 @@ CREATE TABLE IF NOT EXISTS proyecto.indicador_who (
 
 CREATE TABLE IF NOT EXISTS proyecto.accidentes (
     id_accidente   SERIAL PRIMARY KEY,
+    -- Clave natural determinística (MD5) por registro de origen. Es la base de la
+    -- idempotencia: el ETL hace UPSERT por clave_natural en vez de borrar+recargar.
+    -- BR = md5('2|'+num_acidente); ES/UY = md5(id_fuente+'|'+hash de fila cruda)
+    -- (DGT/UNASEV no traen ID confiable). Ver docs/refactor_idempotencia.md.
+    clave_natural  CHAR(32) NOT NULL,
     fecha          DATE NOT NULL CHECK (fecha <= CURRENT_DATE),
     hora           TIME,
     tipo_accidente VARCHAR(200),
@@ -73,7 +86,9 @@ CREATE TABLE IF NOT EXISTS proyecto.accidentes (
     id_ubicacion   INT REFERENCES proyecto.ubicacion(id_ubicacion),
     id_vehiculo    INT REFERENCES proyecto.vehiculo(id_vehiculo),
     id_clima       INT REFERENCES proyecto.condicion_climatica(id_clima),
-    id_fuente      INT REFERENCES proyecto.fuente_dato(id_fuente)
+    id_fuente      INT REFERENCES proyecto.fuente_dato(id_fuente),
+    -- UNIQUE habilita el INSERT ... ON CONFLICT (clave_natural) DO UPDATE del ETL.
+    CONSTRAINT uq_accidentes_clave UNIQUE (clave_natural)
 );
 
 -- ------------------------------------------------------------

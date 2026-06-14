@@ -166,6 +166,22 @@ GRANT SELECT ON
     proyecto.mv_acc_clima_estado
 TO lector;
 
+-- ------------------------------------------------------------
+-- PROPIETARIO — el ETL (rol etl_writer) debe poder REFRESH.
+-- REFRESH MATERIALIZED VIEW exige ser dueño; etl_user es miembro de etl_writer
+-- (INHERIT) → al ser etl_writer el dueño, el ETL puede refrescarlas tras cada
+-- carga (refrescar_matviews en loader_postgres). El dashboard sigue leyendo
+-- como `lector` vía el GRANT SELECT de arriba.
+-- ------------------------------------------------------------
+ALTER MATERIALIZED VIEW proyecto.mv_acc_anio_pais     OWNER TO etl_writer;
+ALTER MATERIALIZED VIEW proyecto.mv_acc_mes_pais      OWNER TO etl_writer;
+ALTER MATERIALIZED VIEW proyecto.mv_acc_dia_pais      OWNER TO etl_writer;
+ALTER MATERIALIZED VIEW proyecto.mv_acc_hora_pais     OWNER TO etl_writer;
+ALTER MATERIALIZED VIEW proyecto.mv_acc_tipo_pais     OWNER TO etl_writer;
+ALTER MATERIALIZED VIEW proyecto.mv_acc_region_pais   OWNER TO etl_writer;
+ALTER MATERIALIZED VIEW proyecto.mv_acc_clima_lluvia  OWNER TO etl_writer;
+ALTER MATERIALIZED VIEW proyecto.mv_acc_clima_estado  OWNER TO etl_writer;
+
 -- ============================================================
 -- REFRESCO TRAS CARGA ETL
 -- ============================================================

@@ -17,6 +17,7 @@ Reglas por fuente:
 """
 
 import sys
+import hashlib
 import logging
 from pathlib import Path
 
@@ -44,6 +45,35 @@ logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
+
+# ── Clave natural (idempotencia) ─────────────────────────────────────────────
+# La clave natural es un MD5 determinístico que identifica el registro de ORIGEN.
+# Es la base del UPSERT idempotente (ver docs/refactor_idempotencia.md):
+#   · Brasil  → md5('2|' + num_acidente)            (RENAEST trae ID único limpio)
+#   · España  → md5('3|' + hash de la fila cruda)   (DGT: 58% de SECUENCIAL NULL)
+#   · Uruguay → md5('1|' + hash de la fila cruda)   (UNASEV no trae ID propio)
+# El prefijo id_fuente evita colisiones entre países. El hash de fila cruda
+# colapsa solo filas byte-idénticas (duplicados reales en la fuente).
+
+def _concat_filas(df):
+    """Concatena todas las columnas de cada fila en un string determinístico.
+
+    na_rep='nan' es CRÍTICO: sin él, str.cat propaga NaN y una sola columna con
+    nulos colapsa TODA la fila a NaN (todas las filas hashearían igual). Con
+    na_rep los nulos se vuelven el literal 'nan' (consistente entre corridas)."""
+    cols = list(df.columns)
+    s = df[cols[0]].astype(str).fillna('nan')
+    for c in cols[1:]:
+        s = s.str.cat(df[c].astype(str), sep='|', na_rep='nan')
+    return s
+
+
+def _md5_serie(serie, prefijo):
+    """MD5 hexdigest de cada string de la serie, con prefijo de id_fuente."""
+    return serie.map(
+        lambda x: hashlib.md5(f"{prefijo}|{x}".encode('utf-8')).hexdigest()
+    )
+
 
 # ── Mapa UF → Región (Brasil) ───────────────────────────────────────────────
 
@@ -149,6 +179,10 @@ def transformar_uruguay(df_raw):
     # Normalizar nombres de columnas (quita espacios y acentos del header)
     df.columns = df.columns.str.strip()
 
+    # Clave natural ANTES de derivar columnas: hash de la fila cruda (UNASEV no
+    # trae ID propio). Se calcula sobre las columnas originales del CSV.
+    df['clave_natural'] = _md5_serie(_concat_filas(df), '1')
+
     df = df.rename(columns={
         'Fecha':             'fecha',
         'Hora':              'hora',
@@ -197,7 +231,7 @@ def transformar_uruguay(df_raw):
     df['pais']          = 'Uruguay'
 
     # Columnas finales garantizadas (sin sexo / edad_min / edad_max)
-    df = df[['fecha', 'hora', 'tipo_accidente', 'gravedad',
+    df = df[['clave_natural', 'fecha', 'hora', 'tipo_accidente', 'gravedad',
              'latitud', 'longitud', 'region', 'municipio',
              'tipo_vehiculo', 'pais']].copy()
 
@@ -224,6 +258,9 @@ def transformar_brasil(datos_raw):
         df = datos_raw['combinado'].copy()
     else:
         df = datos_raw.copy()
+
+    # Clave natural: RENAEST trae num_acidente (ID único limpio).
+    df['clave_natural'] = _md5_serie(df['num_acidente'].astype(str), '2')
 
     # Fecha (4d)
     df['fecha'] = pd.to_datetime(df['data_acidente'], errors='coerce')
@@ -283,7 +320,7 @@ def transformar_brasil(datos_raw):
     df['pais']          = 'Brasil'
 
     # Columnas finales (sin sexo / edad_min / edad_max)
-    cols_out = ['fecha', 'hora', 'tipo_accidente', 'gravedad',
+    cols_out = ['clave_natural', 'fecha', 'hora', 'tipo_accidente', 'gravedad',
                 'latitud', 'longitud', 'region', 'municipio',
                 'tipo_vehiculo', 'pais']
     df = df[[c for c in cols_out if c in df.columns]].copy()
@@ -305,6 +342,10 @@ def transformar_espana(df_raw):
     logging.info("[TRANSFORM] Iniciando España...")
     df = df_raw.copy()
     rechazados = []
+
+    # Clave natural ANTES de transformar: hash de la fila cruda (DGT no trae ID
+    # confiable — 58% de SECUENCIAL es NULL). Sobre las columnas originales.
+    df['clave_natural'] = _md5_serie(_concat_filas(df), '3')
 
     # Convertir numéricos ANTES de construir fecha (4c)
     for col in ['ANYO', 'MES', 'HORA', 'TOTAL_MU24H', 'TOTAL_HG24H', 'TOTAL_HL24H',
@@ -352,8 +393,8 @@ def transformar_espana(df_raw):
         default='solo_danos'
     )
 
-    COLS_OUT = ['fecha', 'hora', 'tipo_accidente', 'gravedad', 'region',
-                'municipio', 'latitud', 'longitud', 'pais', 'tipo_vehiculo']
+    COLS_OUT = ['clave_natural', 'fecha', 'hora', 'tipo_accidente', 'gravedad',
+                'region', 'municipio', 'latitud', 'longitud', 'pais', 'tipo_vehiculo']
     df_out = df[COLS_OUT].copy().reset_index(drop=True)
 
     rech_df = pd.concat(rechazados, ignore_index=True) if rechazados else pd.DataFrame()

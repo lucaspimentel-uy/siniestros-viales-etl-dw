@@ -59,6 +59,10 @@ def cargar_fuentes(conn):
 
 def cargar_rechazados(conn, df_rechazados):
     cur = conn.cursor()
+    # Idempotencia: rechazados es un LOG de la última corrida. Se limpia antes de
+    # reinsertar (los orquestadores lo llaman una sola vez con el set completo),
+    # así una re-ejecución no acumula duplicados.
+    cur.execute("DELETE FROM proyecto.rechazados")
     # La tabla proyecto.rechazados ya existe (creada por init.sql)
     for _, row in df_rechazados.iterrows():
         cur.execute("""
@@ -97,111 +101,169 @@ def _prep_col(df, col, default=None):
     return out
 
 
-def _insertar_fila_a_fila(cur, conn, slice_data, id_fuente):
-    """Fallback fila-a-fila cuando un batch falla (e.g. constraint violation)."""
-    ins = err = 0
-    pais_v, region_v, muni_v, tveh_v, fecha_v, hora_v, tacc_v, grav_v, lat_v, lon_v = slice_data
-    for j in range(len(pais_v)):
+def _coalesce(valores, default):
+    """Reemplaza None por un default (las dimensiones nunca son NULL → dedup limpia)."""
+    return [v if v is not None else default for v in valores]
+
+
+def _upsert_ubicacion(cur, distinct_rows):
+    """get-or-create de ubicacion (dimensión deduplicada).
+
+    distinct_rows: lista de tuplas únicas (pais, region, municipio). El
+    DO UPDATE (no-op) hace que RETURNING devuelva el id tanto de las filas nuevas
+    como de las ya existentes. Devuelve {(pais,region,municipio): id_ubicacion}.
+    """
+    if not distinct_rows:
+        return {}
+    execute_values(cur, """
+        INSERT INTO proyecto.ubicacion (pais, region, municipio) VALUES %s
+        ON CONFLICT (pais, region, municipio) DO UPDATE SET pais = EXCLUDED.pais
+        RETURNING id_ubicacion, pais, region, municipio
+    """, distinct_rows, page_size=len(distinct_rows))
+    return {(p, r, m): i for (i, p, r, m) in cur.fetchall()}
+
+
+def _upsert_vehiculo(cur, distinct_tipos):
+    """get-or-create de vehiculo (dimensión deduplicada).
+    distinct_tipos: lista de tuplas (tipo_vehiculo,). Devuelve {tipo: id_vehiculo}."""
+    if not distinct_tipos:
+        return {}
+    execute_values(cur, """
+        INSERT INTO proyecto.vehiculo (tipo_vehiculo) VALUES %s
+        ON CONFLICT (tipo_vehiculo) DO UPDATE SET tipo_vehiculo = EXCLUDED.tipo_vehiculo
+        RETURNING id_vehiculo, tipo_vehiculo
+    """, distinct_tipos, page_size=len(distinct_tipos))
+    return {t: i for (i, t) in cur.fetchall()}
+
+
+# UPSERT de la tabla de hechos por clave natural. id_clima NO se actualiza:
+# el enriquecimiento climático previo sobrevive a una recarga idempotente.
+# RETURNING (xmax = 0) distingue altas (True) de modificaciones (False).
+_SQL_UPSERT_ACC = """
+    INSERT INTO proyecto.accidentes
+        (clave_natural, fecha, hora, tipo_accidente, gravedad, latitud, longitud,
+         id_ubicacion, id_vehiculo, id_fuente)
+    VALUES %s
+    ON CONFLICT (clave_natural) DO UPDATE SET
+        fecha          = EXCLUDED.fecha,
+        hora           = EXCLUDED.hora,
+        tipo_accidente = EXCLUDED.tipo_accidente,
+        gravedad       = EXCLUDED.gravedad,
+        latitud        = EXCLUDED.latitud,
+        longitud       = EXCLUDED.longitud,
+        id_ubicacion   = EXCLUDED.id_ubicacion,
+        id_vehiculo    = EXCLUDED.id_vehiculo,
+        id_fuente      = EXCLUDED.id_fuente
+    RETURNING (xmax = 0) AS insertado
+"""
+
+
+def _upsert_fila_a_fila(cur, conn, filas, id_fuente):
+    """Fallback fila-a-fila (upsert) cuando un lote falla. filas: lista de dicts."""
+    nuevos = modif = err = 0
+    for f in filas:
         try:
-            cur.execute(
-                "INSERT INTO proyecto.ubicacion (pais, region, municipio) VALUES (%s,%s,%s) RETURNING id_ubicacion",
-                (pais_v[j], region_v[j], muni_v[j]))
-            id_ub = cur.fetchone()[0]
-            cur.execute(
-                "INSERT INTO proyecto.vehiculo (tipo_vehiculo) VALUES (%s) RETURNING id_vehiculo",
-                (tveh_v[j],))
-            id_veh = cur.fetchone()[0]
-            cur.execute("""
-                INSERT INTO proyecto.accidentes
-                    (fecha, hora, tipo_accidente, gravedad, latitud, longitud,
-                     id_ubicacion, id_vehiculo, id_fuente)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            """, (fecha_v[j], hora_v[j], tacc_v[j], grav_v[j],
-                  lat_v[j], lon_v[j], id_ub, id_veh, id_fuente))
+            map_ub = _upsert_ubicacion(cur, [(f['pais'], f['region'], f['municipio'])])
+            map_v  = _upsert_vehiculo(cur, [(f['tipo_vehiculo'],)])
+            execute_values(cur, _SQL_UPSERT_ACC, [(
+                f['clave_natural'], f['fecha'], f['hora'], f['tipo_accidente'],
+                f['gravedad'], f['latitud'], f['longitud'],
+                map_ub[(f['pais'], f['region'], f['municipio'])],
+                map_v[f['tipo_vehiculo']], id_fuente)], page_size=1)
+            insertado = cur.fetchone()[0]
             conn.commit()
-            ins += 1
+            nuevos += 1 if insertado else 0
+            modif  += 0 if insertado else 1
         except Exception as exc:
             conn.rollback()
             err += 1
             if err <= 3:
                 logging.warning(f"[LOAD_SQL] Error fila: {exc}")
-    return ins, err
+    return nuevos, modif, err
 
 
 def cargar_pais(conn, df, id_fuente, batch_size=5000):
-    """
-    Carga en batch con execute_values (3 INSERT por lote, no por fila).
-    Fallback automático a fila-a-fila si un lote falla.
+    """Carga IDEMPOTENTE por clave natural (UPSERT, no borra+recarga).
+
+    1. Dedup intra-carga por clave_natural (evita el error 'ON CONFLICT ... affect
+       row twice' y refleja duplicados reales de la fuente).
+    2. get-or-create de las dimensiones ubicacion/vehiculo (deduplicadas).
+    3. UPSERT de la tabla de hechos: INSERT ... ON CONFLICT (clave_natural) DO UPDATE.
+
+    Devuelve (total_upsertados, errores). Loguea altas vs modificaciones — en una
+    segunda corrida idéntica todo cae en 'modificaciones' y nada en 'altas'.
     """
     if df is None or len(df) == 0:
         return 0, 0
 
-    # Preparar arrays una sola vez (evita overhead de iterrows por fila)
-    pais_v  = _prep_col(df, 'pais', 'Desconocido')
-    region_v = _prep_col(df, 'region')
-    muni_v  = _prep_col(df, 'municipio')
-    tveh_v  = _prep_col(df, 'tipo_vehiculo', 'Desconocido')
-    fecha_v = _prep_col(df, 'fecha')
-    hora_v  = _prep_col(df, 'hora')
-    tacc_v  = _prep_col(df, 'tipo_accidente')
-    grav_v  = _prep_col(df, 'gravedad')
-    lat_v   = _prep_col(df, 'latitud')
-    lon_v   = _prep_col(df, 'longitud')
+    # 1. Dedup por clave natural (una fila por registro de origen)
+    if 'clave_natural' in df.columns:
+        df = df.drop_duplicates(subset='clave_natural', keep='last')
+
+    clave_v  = _prep_col(df, 'clave_natural')
+    pais_v   = _coalesce(_prep_col(df, 'pais', 'Desconocido'), 'Desconocido')
+    region_v = _coalesce(_prep_col(df, 'region'), 'Sin datos')
+    muni_v   = _coalesce(_prep_col(df, 'municipio'), 'Sin datos')
+    tveh_v   = _coalesce(_prep_col(df, 'tipo_vehiculo', 'Desconocido'), 'Desconocido')
+    fecha_v  = _prep_col(df, 'fecha')
+    hora_v   = _prep_col(df, 'hora')
+    tacc_v   = _prep_col(df, 'tipo_accidente')
+    grav_v   = _prep_col(df, 'gravedad')
+    lat_v    = _prep_col(df, 'latitud')
+    lon_v    = _prep_col(df, 'longitud')
 
     n = len(df)
-    insertados = 0
-    errores    = 0
+    nuevos = modif = errores = 0
     cur = conn.cursor()
 
     for i in range(0, n, batch_size):
         j = min(i + batch_size, n)
-        sl = slice(i, j)
 
-        datos_ub  = list(zip(pais_v[sl], region_v[sl], muni_v[sl]))
-        datos_veh = [(v,) for v in tveh_v[sl]]
+        # 2. Dimensiones deduplicadas del lote
+        distinct_ub = list({(pais_v[k], region_v[k], muni_v[k]) for k in range(i, j)})
+        distinct_v  = list({(tveh_v[k],) for k in range(i, j)})
 
         try:
-            # page_size=len(datos) fuerza una sola sentencia SQL por lote
-            # → cur.fetchall() captura todos los RETURNING ids, no solo la última página
-            execute_values(cur,
-                "INSERT INTO proyecto.ubicacion (pais, region, municipio) VALUES %s RETURNING id_ubicacion",
-                datos_ub, page_size=len(datos_ub))
-            ids_ub = [r[0] for r in cur.fetchall()]
+            map_ub = _upsert_ubicacion(cur, distinct_ub)
+            map_v  = _upsert_vehiculo(cur, distinct_v)
 
-            execute_values(cur,
-                "INSERT INTO proyecto.vehiculo (tipo_vehiculo) VALUES %s RETURNING id_vehiculo",
-                datos_veh, page_size=len(datos_veh))
-            ids_veh = [r[0] for r in cur.fetchall()]
-
-            datos_acc = list(zip(
-                fecha_v[sl], hora_v[sl], tacc_v[sl], grav_v[sl],
-                lat_v[sl], lon_v[sl],
-                ids_ub, ids_veh, [id_fuente] * len(ids_ub),
-            ))
-            execute_values(cur, """
-                INSERT INTO proyecto.accidentes
-                    (fecha, hora, tipo_accidente, gravedad, latitud, longitud,
-                     id_ubicacion, id_vehiculo, id_fuente)
-                VALUES %s
-            """, datos_acc, page_size=2000)
-
+            # 3. Hechos: UPSERT por clave_natural (page_size=len → 1 sentencia,
+            #    así el RETURNING se captura completo con fetchall)
+            datos_acc = [
+                (clave_v[k], fecha_v[k], hora_v[k], tacc_v[k], grav_v[k],
+                 lat_v[k], lon_v[k],
+                 map_ub[(pais_v[k], region_v[k], muni_v[k])],
+                 map_v[tveh_v[k]], id_fuente)
+                for k in range(i, j)
+            ]
+            execute_values(cur, _SQL_UPSERT_ACC, datos_acc, page_size=len(datos_acc))
+            res = cur.fetchall()
             conn.commit()
-            insertados += len(ids_ub)
-            if insertados % 50000 == 0:
-                print(f"   ... {insertados:,} registros insertados")
+            nuevos += sum(1 for (ins,) in res if ins)
+            modif  += sum(1 for (ins,) in res if not ins)
 
         except Exception as exc:
             conn.rollback()
             logging.warning(f"[LOAD_SQL] Lote {i}:{j} falló ({exc}), reintento fila-a-fila")
-            slice_data = (pais_v[sl], region_v[sl], muni_v[sl], tveh_v[sl],
-                          fecha_v[sl], hora_v[sl], tacc_v[sl], grav_v[sl],
-                          lat_v[sl], lon_v[sl])
-            ins_f, err_f = _insertar_fila_a_fila(cur, conn, slice_data, id_fuente)
-            insertados += ins_f
-            errores    += err_f
+            filas = [
+                {'clave_natural': clave_v[k], 'pais': pais_v[k], 'region': region_v[k],
+                 'municipio': muni_v[k], 'tipo_vehiculo': tveh_v[k], 'fecha': fecha_v[k],
+                 'hora': hora_v[k], 'tipo_accidente': tacc_v[k], 'gravedad': grav_v[k],
+                 'latitud': lat_v[k], 'longitud': lon_v[k]}
+                for k in range(i, j)
+            ]
+            nf, mf, ef = _upsert_fila_a_fila(cur, conn, filas, id_fuente)
+            nuevos += nf; modif += mf; errores += ef
 
     cur.close()
-    return insertados, errores
+    total = nuevos + modif
+    logging.info(f"[LOAD_SQL] fuente {id_fuente}: {total} upsertados "
+                 f"({nuevos} nuevos / {modif} modif), {errores} err")
+    if modif and not nuevos:
+        print(f"   ♻️  {total:,} upsertados (0 nuevos / {modif:,} modificados → idempotente)")
+    else:
+        print(f"   ⬆️  {total:,} upsertados ({nuevos:,} nuevos / {modif:,} modificados) | {errores} err")
+    return total, errores
 
 def limpiar_tablas(conn):
     """Limpia las tablas para re-ejecución idempotente.
@@ -228,9 +290,40 @@ def limpiar_tablas(conn):
     print("🧹 Tablas limpiadas (TRUNCATE CASCADE)")
     logging.info("[LOAD_SQL] Tablas limpiadas (TRUNCATE CASCADE)")
 
+
+def refrescar_matviews(conn):
+    """Refresca (best-effort) las vistas materializadas mv_* del dashboard tras la
+    carga. Si no existen (esquema sin sql/vistas_dashboard.sql) no hace nada."""
+    cur = conn.cursor()
+    try:
+        cur.execute("SET max_parallel_workers_per_gather = 0")  # evita /dev/shm
+        cur.execute("SELECT matviewname FROM pg_matviews WHERE schemaname = 'proyecto'")
+        mvs = [r[0] for r in cur.fetchall()]
+        conn.commit()
+    except Exception as exc:
+        conn.rollback(); cur.close()
+        logging.warning(f"[LOAD_SQL] No se pudieron listar matviews: {exc}")
+        return
+    refrescadas = 0
+    for mv in mvs:
+        try:
+            cur.execute(f"REFRESH MATERIALIZED VIEW proyecto.{mv}")
+            conn.commit()
+            refrescadas += 1
+        except Exception as exc:
+            conn.rollback()
+            logging.warning(f"[LOAD_SQL] Falló refresh {mv}: {exc}")
+    cur.close()
+    if refrescadas:
+        print(f"🔄 Matviews refrescadas: {refrescadas}")
+        logging.info(f"[LOAD_SQL] Matviews refrescadas: {refrescadas}")
+
 def cargar_todos(datos_transformados, limpiar=False):
-    print("\n📥 Iniciando carga en PostgreSQL...")
-    logging.info("=== INICIO CARGA SQL ===")
+    """Carga SQL de los 3 países. limpiar=False (default) → UPSERT idempotente sin
+    borrar; limpiar=True (flag --rebuild) → TRUNCATE+recarga de cero."""
+    modo = 'REBUILD (TRUNCATE+recarga)' if limpiar else 'UPSERT idempotente'
+    print(f"\n📥 Iniciando carga en PostgreSQL... [modo: {modo}]")
+    logging.info(f"=== INICIO CARGA SQL ({modo}) ===")
     conn = get_conn()
 
     if limpiar:
@@ -248,17 +341,18 @@ def cargar_todos(datos_transformados, limpiar=False):
         df = datos_transformados[nombre]
         print(f"\n⏳ Cargando {nombre.upper()} ({len(df)} registros)...")
         ins, err = cargar_pais(conn, df, id_fuente)
-        logging.info(f"[LOAD_SQL] {nombre.upper()}: {ins} insertados, {err} errores")
-        print(f"✅ {nombre.upper()}: {ins} insertados | {err} errores")
+        logging.info(f"[LOAD_SQL] {nombre.upper()}: {ins} upsertados, {err} errores")
 
     cargar_rechazados(conn, datos_transformados['rechazados'])
+    refrescar_matviews(conn)
     conn.close()
     logging.info("=== FIN CARGA SQL ===")
     print("\n✅ Carga SQL completada")
 
 if __name__ == '__main__':
+    import sys
     from extract import extraer_todos
     from transform import transformar_todos
     datos_raw = extraer_todos()
     datos_tf  = transformar_todos(datos_raw)
-    cargar_todos(datos_tf, limpiar=True)
+    cargar_todos(datos_tf, limpiar='--rebuild' in sys.argv)

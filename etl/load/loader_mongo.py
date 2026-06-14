@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 import numpy as np
+from pymongo import ReplaceOne
 
 # Bootstrap: raíz del repo en sys.path (este archivo está en etl/load/).
 _ROOT = str(Path(__file__).resolve().parents[2])
@@ -50,6 +51,7 @@ def fila_a_documento(row, pais, id_fuente):
     )
 
     return {
+        'clave_natural':  limpiar_valor(row.get('clave_natural')),
         'pais':           pais_val,
         'fecha':          limpiar_valor(row.get('fecha')),
         'hora':           limpiar_valor(row.get('hora')),
@@ -65,33 +67,46 @@ def fila_a_documento(row, pais, id_fuente):
     }
 
 def cargar_pais_mongo(db, df, pais, id_fuente, batch_size=5000):
+    """Carga IDEMPOTENTE en MongoDB: replace_one(upsert=True) por clave_natural.
+
+    Reemplaza el insert_many plano (que duplicaba en cada corrida). Dedup
+    intra-carga por clave_natural y bulk_write de ReplaceOne. Devuelve
+    (total_upsertados, errores); loguea altas vs modificaciones.
+    """
     collection = db.accidentes
-    insertados = 0
-    errores    = 0
+    # Índice único por clave_natural (idempotente; no-op si ya existe).
+    collection.create_index('clave_natural', unique=True, name='ix_clave_natural')
+
+    if 'clave_natural' in df.columns:
+        df = df.drop_duplicates(subset='clave_natural', keep='last')
+
+    nuevos = modif = errores = 0
 
     for i in range(0, len(df), batch_size):
         batch = df.iloc[i:i+batch_size]
-        documentos = []
+        ops = []
         for _, row in batch.iterrows():
             try:
                 doc = fila_a_documento(row, pais, id_fuente)
-                documentos.append(doc)
+                ops.append(ReplaceOne({'clave_natural': doc['clave_natural']},
+                                      doc, upsert=True))
             except Exception as e:
                 errores += 1
                 logging.warning(f"[LOAD_NOSQL] Error doc: {e}")
 
-        if documentos:
+        if ops:
             try:
-                result = collection.insert_many(documentos, ordered=False)
-                insertados += len(result.inserted_ids)
+                result = collection.bulk_write(ops, ordered=False)
+                nuevos += result.upserted_count
+                modif  += result.modified_count
             except Exception as e:
-                errores += len(documentos)
+                errores += len(ops)
                 logging.error(f"[LOAD_NOSQL] Error batch: {e}")
 
-        if insertados % 50000 == 0 and insertados > 0:
-            print(f"   ... {insertados} documentos insertados")
-
-    return insertados, errores
+    total = nuevos + modif
+    logging.info(f"[LOAD_NOSQL] {pais}: {total} upsertados "
+                 f"({nuevos} nuevos / {modif} modif), {errores} err")
+    return total, errores
 
 def crear_indices(db):
     """Crea (idempotente) todos los índices documentados de la colección
@@ -101,6 +116,8 @@ def crear_indices(db):
     sobrevive si otro proceso vuelve a dropear. Crearlos al final garantiza
     que existan sobre los datos cargados (ver §11 CLAUDE.md y mongo-rs-init.js)."""
     col = db.accidentes
+    # Clave natural única: base de la idempotencia (replace_one upsert).
+    col.create_index('clave_natural', unique=True, name='ix_clave_natural')
     col.create_index([('pais', 1)])
     col.create_index([('fecha', 1)])
     col.create_index([('pais', 1), ('fecha', 1)])
@@ -109,7 +126,7 @@ def crear_indices(db):
     # 2dsphere: orden GeoJSON [longitud, latitud]; v2 es sparse → ignora los
     # documentos con coordenadas NULL (España y ~55% de Brasil).
     col.create_index([('ubicacion.coordenadas', '2dsphere')], name='ix_coord_2dsphere')
-    print("✅ Índices creados (pais, fecha, pais+fecha, gravedad, tipo, 2dsphere)")
+    print("✅ Índices creados (clave_natural único, pais, fecha, pais+fecha, gravedad, tipo, 2dsphere)")
     logging.info("[LOAD_NOSQL] Índices creados (incluye 2dsphere)")
 
 

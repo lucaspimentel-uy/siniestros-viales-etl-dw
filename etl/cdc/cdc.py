@@ -1,4 +1,5 @@
 import sys
+import hashlib
 import logging
 import time
 from pathlib import Path
@@ -138,6 +139,15 @@ def simular_nuevos_registros():
             'tipo_vehiculo':  'Auto',
         },
     ])
+    # Clave natural determinística para los sintéticos (idempotencia: re-ejecutar
+    # el CDC no los duplica, el upsert los reconcilia).
+    nuevos['clave_natural'] = nuevos.apply(
+        lambda r: hashlib.md5(
+            f"1|sim|{r['fecha']}|{r['hora']}|{r['tipo_accidente']}|{r['municipio']}"
+            .encode('utf-8')
+        ).hexdigest(),
+        axis=1,
+    )
     return nuevos
 
 def ejecutar_cdc(datos_transformados):

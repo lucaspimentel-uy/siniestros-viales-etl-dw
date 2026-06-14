@@ -75,13 +75,24 @@ def procesar_respuesta(datos, hora, lat, lon, fecha, pais):
     }
 
 def guardar_clima(conn, datos_clima):
-    """Inserta en condicion_climatica y retorna id_clima."""
+    """Upsert en condicion_climatica y retorna id_clima (idempotente).
+
+    ON CONFLICT (latitud,longitud,fecha,hora) evita duplicar la misma observación
+    climática al re-ejecutar el enriquecimiento. DO UPDATE permite que RETURNING
+    devuelva el id tanto de la fila nueva como de la ya existente."""
     cur = conn.cursor()
     cur.execute("""
         INSERT INTO proyecto.condicion_climatica
             (latitud, longitud, fecha, hora, temperatura_c, precipitacion_mm,
              velocidad_viento_kmh, codigo_wmo, estado_climatico, timestamp_consulta)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
+        ON CONFLICT (latitud, longitud, fecha, hora) DO UPDATE SET
+            temperatura_c        = EXCLUDED.temperatura_c,
+            precipitacion_mm     = EXCLUDED.precipitacion_mm,
+            velocidad_viento_kmh = EXCLUDED.velocidad_viento_kmh,
+            codigo_wmo           = EXCLUDED.codigo_wmo,
+            estado_climatico     = EXCLUDED.estado_climatico,
+            timestamp_consulta   = NOW()
         RETURNING id_clima
     """, (
         datos_clima['latitud'],           datos_clima['longitud'],

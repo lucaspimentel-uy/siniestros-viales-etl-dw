@@ -5,6 +5,7 @@ Se procesa en chunks de 200k para evitar OOM.
 """
 import sys
 import gc
+import hashlib
 import logging
 from pathlib import Path
 
@@ -135,6 +136,11 @@ def cargar_brasil_chunks(chunk_size=200000):
         chunk['tipo_accidente'] = chunk['tp_acidente'].fillna('Sin datos')
         chunk['tipo_vehiculo']  = 'Desconocido'
         chunk['pais']           = 'Brasil'
+
+        # Clave natural (idempotencia): RENAEST trae num_acidente único.
+        chunk['clave_natural'] = chunk['num_acidente'].astype(str).map(
+            lambda x: hashlib.md5(f"2|{x}".encode('utf-8')).hexdigest()
+        )
 
         conn_sql = pg_conn()
         ins, err = cargar_pais(conn_sql, chunk, 2)

@@ -15,12 +15,14 @@ logging.basicConfig(
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
 
-def main(limpiar=True):
+def main(limpiar=False):
     inicio = time.time()
+    modo = 'REBUILD (TRUNCATE+recarga)' if limpiar else 'UPSERT idempotente'
     print("=" * 50)
     print("🚀 INICIANDO PIPELINE ETL COMPLETO")
+    print(f"   Modo: {modo}")
     print("=" * 50)
-    logging.info("=== INICIO PIPELINE COMPLETO ===")
+    logging.info(f"=== INICIO PIPELINE COMPLETO ({modo}) ===")
 
     # 1. EXTRACCIÓN
     print("\n📦 ETAPA 1: EXTRACCIÓN")
@@ -51,6 +53,6 @@ def main(limpiar=True):
     logging.info(f"=== FIN PIPELINE: {duracion} minutos ===")
 
 if __name__ == '__main__':
-    # Si se pasa argumento 'incremental' no limpia las tablas
-    limpiar = '--incremental' not in sys.argv
-    main(limpiar=limpiar)
+    # Default: UPSERT idempotente por clave natural (NO borra nada).
+    # --rebuild: TRUNCATE + recarga de cero (reconstrucción completa).
+    main(limpiar='--rebuild' in sys.argv)
