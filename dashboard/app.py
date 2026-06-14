@@ -131,9 +131,13 @@ def tabla(df, *, hide_index=True, height=None, resaltar=None, col_resaltada=None
                 return ["background-color:#FCE8E6;color:#9F1D20;font-weight:600" if v else ""
                         for v in on]
             sty = sty.apply(_mark, subset=[col_resaltada])
-        st.dataframe(sty, use_container_width=True, hide_index=hide_index, height=height)
+        # height=None no es válido en streamlit 1.58 (espera int|'stretch'|'content');
+        # solo se pasa cuando el llamador fija una altura explícita.
+        extra = {"height": height} if height is not None else {}
+        st.dataframe(sty, use_container_width=True, hide_index=hide_index, **extra)
     except Exception:
-        st.dataframe(df, use_container_width=True, hide_index=hide_index, height=height)
+        extra = {"height": height} if height is not None else {}
+        st.dataframe(df, use_container_width=True, hide_index=hide_index, **extra)
 
 def estilo(fig, **kw):
     """Plantilla limpia + formato es-UY. Delega en charts.estilizar (fuente única).
