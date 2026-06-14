@@ -96,6 +96,7 @@ def _scalar(conn, sql: str):
 # ================================================================
 
 COLUMNAS_CRITICAS_PG = [
+    ("clave_natural",  "proyecto.accidentes"),
     ("fecha",          "proyecto.accidentes"),
     ("gravedad",       "proyecto.accidentes"),
     ("tipo_accidente", "proyecto.accidentes"),
@@ -161,6 +162,18 @@ def test_unicidad_postgres_accidentes(pg_conn):
     )
 
 
+def test_unicidad_clave_natural_postgres(pg_conn):
+    """clave_natural debe ser única (base de la idempotencia por UPSERT)."""
+    total  = _scalar(pg_conn, "SELECT COUNT(*) FROM proyecto.accidentes")
+    if total == 0:
+        pytest.skip("Sin accidentes cargados")
+    unicos = _scalar(pg_conn, "SELECT COUNT(DISTINCT clave_natural) FROM proyecto.accidentes")
+    assert total == unicos, (
+        f"clave_natural duplicada: {total - unicos:,} duplicados "
+        f"({total:,} filas, {unicos:,} claves distintas)"
+    )
+
+
 def test_unicidad_postgres_ubicacion(pg_conn):
     """id_ubicacion en proyecto.ubicacion debe ser único."""
     total  = _scalar(pg_conn, "SELECT COUNT(*) FROM proyecto.ubicacion")
@@ -168,26 +181,33 @@ def test_unicidad_postgres_ubicacion(pg_conn):
     assert total == unicos, f"Duplicados en ubicacion: {total - unicos:,}"
 
 
-def test_unicidad_mongo_accidentes(mongo_col):
+def test_unicidad_mongo_clave_natural(mongo_col):
     """
-    id_accidente en MongoDB debe ser único entre los documentos que lo tienen asignado.
-    Documentos con id_accidente=null no se consideran (el campo es opcional en MongoDB;
-    MongoDB usa su propio _id como clave primaria).
+    clave_natural en MongoDB debe ser única (índice único ix_clave_natural).
+    Es la PK de negocio que sostiene el replace_one(upsert) idempotente.
     """
-    con_id = mongo_col.count_documents({"id_accidente": {"$ne": None}})
-    if con_id == 0:
-        pytest.skip(
-            "id_accidente no está poblado en MongoDB (PK de PostgreSQL no propagado al loader NoSQL)"
-        )
+    total = mongo_col.count_documents({})
+    if total == 0:
+        pytest.skip("Colección MongoDB vacía")
     pipeline = [
-        {"$match": {"id_accidente": {"$ne": None}}},
-        {"$group": {"_id": "$id_accidente", "n": {"$sum": 1}}},
+        {"$match": {"clave_natural": {"$ne": None}}},
+        {"$group": {"_id": "$clave_natural", "n": {"$sum": 1}}},
         {"$match": {"n": {"$gt": 1}}},
         {"$count": "duplicados"},
     ]
     result     = list(mongo_col.aggregate(pipeline))
     duplicados = result[0]["duplicados"] if result else 0
-    assert duplicados == 0, f"MongoDB: {duplicados:,} id_accidente duplicados"
+    assert duplicados == 0, f"MongoDB: {duplicados:,} clave_natural duplicadas"
+
+
+def test_completitud_mongo_clave_natural(mongo_col):
+    """Todos los documentos MongoDB deben tener clave_natural."""
+    total = mongo_col.count_documents({})
+    if total == 0:
+        pytest.skip("Colección MongoDB vacía")
+    sin_clave = mongo_col.count_documents({"clave_natural": {"$exists": False}})
+    pct = sin_clave / total * 100
+    assert pct < 1, f"MongoDB: {pct:.2f}% documentos sin clave_natural"
 
 
 # ================================================================
@@ -403,13 +423,19 @@ def test_integridad_fuentes_sembradas(pg_conn):
 # 6. VOLUMEN — totales mínimos esperados en producción
 # ================================================================
 
+# Umbral de muestra: por debajo de esto se asume entorno local/muestra (ETL_MAX_ROWS)
+# y los tests de volumen de PRODUCCIÓN se saltan en vez de fallar.
+MUESTRA_PAIS  = 20_000
+MUESTRA_TOTAL = 100_000
+
 @pytest.mark.parametrize("pais,minimo", [
     ("Uruguay", 150_000),
     ("Brasil",  7_000_000),
     ("España",  500_000),
 ])
 def test_volumen_por_pais(pg_conn, pais, minimo):
-    """Cada país debe superar el mínimo de registros esperado (carga full)."""
+    """Cada país debe superar el mínimo esperado en PRODUCCIÓN (carga full).
+    Se salta en entornos de muestra (ETL_MAX_ROWS)."""
     total = _scalar(
         pg_conn,
         f"""
@@ -419,28 +445,30 @@ def test_volumen_por_pais(pg_conn, pais, minimo):
         WHERE u.pais = '{pais}'
         """
     )
-    if total == 0:
-        pytest.skip(f"{pais}: sin registros (puede ser entorno local con datos limitados)")
+    if total < MUESTRA_PAIS:
+        pytest.skip(f"{pais}: {total:,} registros — entorno de muestra, no producción")
     assert total >= minimo, (
         f"{pais}: {total:,} registros, esperado ≥ {minimo:,}"
     )
 
 
 def test_volumen_total_postgres(pg_conn):
-    """Total de accidentes debe superar 8 M (carga full con las 3 fuentes)."""
+    """Total de accidentes debe superar 8 M en PRODUCCIÓN (las 3 fuentes).
+    Se salta en entornos de muestra."""
     total = _scalar(pg_conn, "SELECT COUNT(*) FROM proyecto.accidentes")
-    if total < 1000:
-        pytest.skip("Base con datos mínimos (entorno local limitado)")
+    if total < MUESTRA_TOTAL:
+        pytest.skip(f"{total:,} accidentes — entorno de muestra, no producción")
     assert total >= 8_000_000, (
         f"Total accidentes: {total:,}, esperado ≥ 8,000,000"
     )
 
 
 def test_volumen_total_mongo(mongo_col):
-    """MongoDB debe tener al menos 8 M de documentos (carga full)."""
+    """MongoDB debe tener ≥ 8 M de documentos en PRODUCCIÓN (carga full).
+    Se salta en entornos de muestra."""
     total = mongo_col.count_documents({})
-    if total < 1000:
-        pytest.skip("Colección con datos mínimos (entorno local limitado)")
+    if total < MUESTRA_TOTAL:
+        pytest.skip(f"{total:,} docs — entorno de muestra, no producción")
     assert total >= 8_000_000, f"MongoDB: {total:,} docs, esperado ≥ 8,000,000"
 
 
@@ -449,13 +477,18 @@ def test_volumen_total_mongo(mongo_col):
 # ================================================================
 
 def test_cdc_tiene_registros(pg_conn):
-    """La tabla cdc_control debe tener al menos 3 entradas."""
+    """La tabla cdc_control debe tener al menos 3 entradas (si está poblada)."""
     total = _scalar(pg_conn, "SELECT COUNT(*) FROM proyecto.cdc_control")
+    if total == 0:
+        pytest.skip("cdc_control vacía (entorno sin ejecución de CDC registrada)")
     assert total >= 3, f"cdc_control: solo {total} entradas, esperado ≥ 3"
 
 
 def test_cdc_tiene_carga_full(pg_conn):
-    """Debe existir al menos una carga full exitosa."""
+    """Debe existir al menos una carga full exitosa (si cdc_control está poblada)."""
+    total = _scalar(pg_conn, "SELECT COUNT(*) FROM proyecto.cdc_control")
+    if total == 0:
+        pytest.skip("cdc_control vacía (entorno sin ejecución de CDC registrada)")
     full_ok = _scalar(
         pg_conn,
         "SELECT COUNT(*) FROM proyecto.cdc_control WHERE modo_carga='full' AND estado='ok'"

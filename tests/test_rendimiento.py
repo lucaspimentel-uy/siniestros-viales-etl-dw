@@ -19,6 +19,7 @@ import os
 import sys
 import json
 import time
+import hashlib
 import logging
 import datetime
 import statistics
@@ -320,6 +321,7 @@ def _generar_registros_sinteticos(n: int, conn) -> list[dict]:
     registros = []
     for i in range(n):
         registros.append({
+            "clave_natural": hashlib.md5(f"PERF_D2|{i}".encode("utf-8")).hexdigest(),
             "fecha":         base_fecha + datetime.timedelta(days=i % 30),
             "hora":          f"{random.randint(0,23):02d}:{random.choice(['00','15','30','45'])}",
             "tipo_accidente": random.choice(tipos),
@@ -339,11 +341,12 @@ def _insertar_lote(cur, registros: list[dict]) -> int:
         try:
             cur.execute("""
                 INSERT INTO proyecto.accidentes
-                    (fecha, hora, tipo_accidente, gravedad, latitud, longitud,
+                    (clave_natural, fecha, hora, tipo_accidente, gravedad, latitud, longitud,
                      id_ubicacion, id_vehiculo, id_fuente)
-                VALUES (%s, %s::time, %s, %s, %s, %s, %s, %s, 1)
+                VALUES (%s, %s, %s::time, %s, %s, %s, %s, %s, %s, 1)
+                ON CONFLICT (clave_natural) DO NOTHING
             """, (
-                r["fecha"], r["hora"], r["tipo_accidente"], r["gravedad"],
+                r["clave_natural"], r["fecha"], r["hora"], r["tipo_accidente"], r["gravedad"],
                 r["latitud"], r["longitud"], r["id_ubicacion"], r["id_vehiculo"],
             ))
             insertados += 1
