@@ -84,16 +84,56 @@ def header(titulo, subtitulo=None):
     """Encabezado uniforme de sección: banner hero estilizado (ver ui.hero)."""
     ui.hero(titulo, subtitulo)
 
-def kpi(col, label, value, delta=None, help=None, inverse=True):
+def kpi(col, label, value, delta=None, help=None, inverse=True, icon=None):
     """KPI como tarjeta (contenedor con borde) con delta semántico.
 
     En siniestralidad **bajar es bueno**, por eso `inverse=True`: una variación
     negativa se pinta verde y una positiva roja. El signo (+/−) y la flecha de
     st.metric aportan canales NO cromáticos (no se depende solo del color).
+    `icon` (emoji opcional) precede a la etiqueta para identificar la métrica de
+    un vistazo (canal redundante, no único).
     """
+    lbl = f"{icon}  {label}" if icon else label
     with col.container(border=True):
-        st.metric(label, value, delta=delta,
+        st.metric(lbl, value, delta=delta,
                   delta_color=("inverse" if inverse else "normal"), help=help)
+
+
+def tabla(df, *, hide_index=True, height=None, resaltar=None, col_resaltada=None):
+    """st.dataframe con formato numérico es-UY consistente (vía pandas Styler).
+
+    Unifica la presentación de TODAS las tablas: enteros con separador de miles
+    es-UY ("1.234.567") y floats con 2 decimales es-UY ("0,34"). Sin matplotlib
+    (no usa background_gradient): el resaltado opcional se aplica con un color
+    plano. `resaltar="max"|"min"` marca la celda extrema de `col_resaltada`.
+    Degrada a st.dataframe plano si el Styler fallara.
+    """
+    try:
+        fmt = {}
+        for c in df.columns:
+            s = df[c]
+            if pd.api.types.is_bool_dtype(s) or not pd.api.types.is_numeric_dtype(s):
+                continue
+            vals = s.dropna()
+            entero = pd.api.types.is_integer_dtype(s) or bool((vals % 1 == 0).all())
+            if not entero:
+                fmt[c] = lambda v: fmt_num(v, 2)
+            elif len(vals) and bool(vals.between(1900, 2100).all()):
+                fmt[c] = lambda v: str(int(v))      # columnas de año: sin separador de miles
+            else:
+                fmt[c] = lambda v: fmt_int(v)
+        sty = df.style.format(fmt, na_rep="—") if fmt else df.style
+        if resaltar in ("max", "min") and col_resaltada in df.columns:
+            objetivo = df[col_resaltada].max() if resaltar == "max" else df[col_resaltada].min()
+
+            def _mark(col):
+                on = col == objetivo
+                return ["background-color:#FCE8E6;color:#9F1D20;font-weight:600" if v else ""
+                        for v in on]
+            sty = sty.apply(_mark, subset=[col_resaltada])
+        st.dataframe(sty, use_container_width=True, hide_index=hide_index, height=height)
+    except Exception:
+        st.dataframe(df, use_container_width=True, hide_index=hide_index, height=height)
 
 def estilo(fig, **kw):
     """Plantilla limpia + formato es-UY. Delega en charts.estilizar (fuente única).
@@ -182,11 +222,11 @@ if pagina == "🏠 Resumen General":
         pf_p = round(r_p["fatal"] / r_p["total"] * 100, 2)
 
         c1, c2, c3, c4 = st.columns(4, gap="medium")
-        kpi(c1, "Total siniestros (2018–2025)", fmt_int(total_g))
-        kpi(c2, "% Fatal (global)", fmt_pct(pct_f, 2))
-        kpi(c3, f"Siniestros {y_last}", fmt_int(t_l), delta=t_l - t_p,
+        kpi(c1, "Total siniestros (2018–2025)", fmt_int(total_g), icon="🚗")
+        kpi(c2, "% Fatal (global)", fmt_pct(pct_f, 2), icon="⚠️")
+        kpi(c3, f"Siniestros {y_last}", fmt_int(t_l), delta=t_l - t_p, icon="🗓️",
             help=f"Variación vs {y_prev} (verde = baja siniestralidad, rojo = sube)")
-        kpi(c4, f"% Fatal {y_last}", fmt_pct(pf_l, 2), delta=round(pf_l - pf_p, 2),
+        kpi(c4, f"% Fatal {y_last}", fmt_pct(pf_l, 2), delta=round(pf_l - pf_p, 2), icon="📉",
             help=f"Variación en puntos porcentuales vs {y_prev} (verde = baja, rojo = sube)")
 
         st.divider()
@@ -236,12 +276,12 @@ if pagina == "🏠 Resumen General":
         st.caption("Distribución global agregada — Uruguay + Brasil + España")
 
         st.subheader("Resumen comparativo")
-        st.dataframe(df[["pais","total","pct_fatal","pct_con_victimas","pct_sin_victimas",
-                          "siniestros_100k","fatales_100k"]].rename(columns={
+        tabla(df[["pais","total","pct_fatal","pct_con_victimas","pct_sin_victimas",
+                  "siniestros_100k","fatales_100k"]].rename(columns={
             "pais":"País","total":"Total","pct_fatal":"% Fatal",
             "pct_con_victimas":"% grave+leve","pct_sin_victimas":"% solo_danos",
             "siniestros_100k":"Siniestros/100k","fatales_100k":"Fatales/100k"
-        }), use_container_width=True, hide_index=True)
+        }), resaltar="max", col_resaltada="% Fatal")
 
         st.caption("**Fuente:** UNASEV (UY) · RENAEST (BR) · DGT (ES), 2018–2025. "
                    "**Limitación:** Brasil concentra ~89 % del volumen, por eso la comparación es "
@@ -306,8 +346,7 @@ elif pagina == "📈 Evolución Temporal":
                 height=320, x_title="Año", y_title="Variación interanual (%)"),
                 use_container_width=True)
         with c2:
-            st.dataframe(df_var.rename(columns={"anio":"Año","total":"Total","variacion_pct":"Variación %"}),
-                         use_container_width=True, hide_index=True)
+            tabla(df_var.rename(columns={"anio":"Año","total":"Total","variacion_pct":"Variación %"}))
         st.divider()
 
         st.markdown("> ❓ **Q5:** Estacionalidad mensual (% del total anual por país)")
@@ -366,10 +405,10 @@ elif pagina == "🌍 Comparativa por País":
             st.plotly_chart(charts.barras(
                 df_mort.set_index("pais")["fatales_100k"], height=300,
                 y_title="Fatales / 100.000 hab."), use_container_width=True)
-        st.dataframe(df_mort[["pais","total","fatales","pct_fatal","siniestros_100k","fatales_100k"]].rename(columns={
+        tabla(df_mort[["pais","total","fatales","pct_fatal","siniestros_100k","fatales_100k"]].rename(columns={
             "pais":"País","total":"Total","fatales":"Fatales",
             "pct_fatal":"% Fatal","siniestros_100k":"Siniestros/100k","fatales_100k":"Fatales/100k"
-        }), use_container_width=True, hide_index=True)
+        }), resaltar="max", col_resaltada="% Fatal")
         st.divider()
 
         st.markdown("> ❓ **Q2:** Evolución del % de fatales por año y país")
@@ -448,9 +487,7 @@ elif pagina == "⚠️ Distribución de Gravedad":
                xaxis_title="% intra-país (suma 100 %)", yaxis_title="",
                legend_title="Gravedad")
         st.plotly_chart(fig_grav, use_container_width=True)
-        st.dataframe(
-            df_piv[cols_ord].rename(columns=ETIQUETA_SEVERIDAD).round(2),
-            use_container_width=True)
+        tabla(df_piv[cols_ord].rename(columns=ETIQUETA_SEVERIDAD).round(2), hide_index=False)
         st.caption(NOTA_BRASIL)
         st.caption(NOTA_ESPANA)
         st.divider()
@@ -589,10 +626,9 @@ elif pagina == "🚗 Tipos de Siniestro":
                        xaxis_title="% del total de siniestros con tipo", yaxis_title="", height=440)
                 st.plotly_chart(fig, use_container_width=True)
 
-            st.dataframe(
-                d[["etiqueta", "total", "pct", "pct_fatal"]].rename(columns={
-                    "etiqueta": "Tipo", "total": "Total", "pct": "% del total", "pct_fatal": "% fatal"
-                }), use_container_width=True, hide_index=True)
+            tabla(d[["etiqueta", "total", "pct", "pct_fatal"]].rename(columns={
+                "etiqueta": "Tipo", "total": "Total", "pct": "% del total", "pct_fatal": "% fatal"
+            }))
 
         # Fuente + limitaciones (rúbrica D5)
         st.caption("**Fuente:** UNASEV (UY) · RENAEST (BR) · DGT (ES) — total de siniestros con tipo informado.")
@@ -653,10 +689,10 @@ elif pagina == "🗺️ Distribución Geográfica":
                 df_region.set_index("region")["pct_fatal"].sort_values(),
                 color=COLOR_SEVERIDAD["fatal"], horizontal=True, height=460,
                 x_title="Región", y_title="% Fatal"), use_container_width=True)
-        st.dataframe(df_region.rename(columns={
+        tabla(df_region.rename(columns={
             "region":"Región","total":"Total","fatales":"Fatales",
             "pct_total":"% del total","pct_fatal":"% Fatal"
-        }), use_container_width=True, hide_index=True)
+        }), resaltar="max", col_resaltada="% Fatal")
 
         st.divider()
         st.subheader("Mapa de siniestros")
@@ -728,9 +764,9 @@ elif pagina == "🌤️ Análisis Climático":
             GROUP BY pais ORDER BY pais
         """)
         st.subheader("Cobertura de datos climáticos")
-        st.dataframe(df_cob.rename(columns={
+        tabla(df_cob.rename(columns={
             "pais":"País","total":"Total","con_clima":"Con clima","pct":"Cobertura %"
-        }), use_container_width=True, hide_index=True)
+        }))
         st.divider()
 
         st.markdown("> ❓ **Q8:** ¿La lluvia incrementa el % de fatales?")
@@ -756,10 +792,8 @@ elif pagina == "🌤️ Análisis Climático":
         estilo(fig_ll, barmode="group", xaxis_title="", yaxis_title="% siniestros fatales",
                legend_title="Condición", height=380)
         st.plotly_chart(fig_ll, use_container_width=True)
-        st.dataframe(
-            df_lluvia.assign(condicion=df_lluvia["condicion"].str.capitalize()).rename(columns={
-                "pais": "País", "condicion": "Condición", "total": "N", "pct_fatal": "% fatal"}),
-            use_container_width=True, hide_index=True)
+        tabla(df_lluvia.assign(condicion=df_lluvia["condicion"].str.capitalize()).rename(columns={
+            "pais": "País", "condicion": "Condición", "total": "N", "pct_fatal": "% fatal"}))
         st.caption("El **N** de cada grupo contextualiza el % fatal: la cobertura climática es "
                    "parcial (ver tabla superior), por lo que algunos grupos tienen muestras chicas.")
         st.divider()
@@ -922,10 +956,7 @@ elif pagina == "🦠 Impacto COVID-19":
         estilo(fig2, barmode="group", xaxis_title="Año",
                yaxis_title="Variación vs. baseline (%)", legend_title="País", height=380)
         st.plotly_chart(fig2, use_container_width=True)
-        st.dataframe(
-            df_dis.rename(columns={"pais": "País", "anio": "Año", "indice_pct": "Índice disrupción (%)"}),
-            use_container_width=True, hide_index=True
-        )
+        tabla(df_dis.rename(columns={"pais": "País", "anio": "Año", "indice_pct": "Índice disrupción (%)"}))
         st.divider()
 
         # ── 3. Composición de gravedad por período ────────────────────────
@@ -971,13 +1002,10 @@ elif pagina == "🦠 Impacto COVID-19":
         estilo(fig3, barmode="stack", xaxis_title="Período", yaxis_title="% siniestros del período",
                legend_title="Gravedad", height=380)
         st.plotly_chart(fig3, use_container_width=True)
-        st.dataframe(
-            df_gp.assign(gravedad=df_gp["gravedad"].map(ETIQUETA_SEVERIDAD))[
-                ["periodo", "gravedad", "pct"]].rename(
-                columns={"periodo": "Período", "gravedad": "Gravedad", "pct": "%"}
-            ).sort_values(["Período", "Gravedad"]),
-            use_container_width=True, hide_index=True
-        )
+        tabla(df_gp.assign(gravedad=df_gp["gravedad"].map(ETIQUETA_SEVERIDAD))[
+            ["periodo", "gravedad", "pct"]].rename(
+            columns={"periodo": "Período", "gravedad": "Gravedad", "pct": "%"}
+        ).sort_values(["Período", "Gravedad"]))
         if pais_q10 == "Brasil":
             st.caption(NOTA_BRASIL)
 
@@ -1059,11 +1087,9 @@ elif pagina == "🍷 Indicador WHO — Alcohol":
             st.plotly_chart(fig_sc, use_container_width=True)
 
         # ── Tabla de los 15 pares país-año ─────────────────────────────────
-        st.dataframe(
-            df_who[["pais", "anio", "total", "fatales", "pct_fatal", "alcohol"]].rename(columns={
-                "pais": "País", "anio": "Año", "total": "Siniestros", "fatales": "Fatales",
-                "pct_fatal": "% fatal", "alcohol": "Alcohol L/cápita"}),
-            use_container_width=True, hide_index=True)
+        tabla(df_who[["pais", "anio", "total", "fatales", "pct_fatal", "alcohol"]].rename(columns={
+            "pais": "País", "anio": "Año", "total": "Siniestros", "fatales": "Fatales",
+            "pct_fatal": "% fatal", "alcohol": "Alcohol L/cápita"}))
 
         # ── Caveat obligatorio (rúbrica) ───────────────────────────────────
         st.caption("**Fuente:** WHO Global Health Observatory — indicador SA_0000001688 "
@@ -1210,10 +1236,9 @@ elif pagina == "🗄️ Consulta MongoDB":
                 with st.spinner("Ejecutando $geoNear…"):
                     cercanos = list(col.aggregate(near_pipe))
                 if cercanos:
-                    st.dataframe(pd.DataFrame(cercanos).rename(columns={
+                    tabla(pd.DataFrame(cercanos).rename(columns={
                         "fecha": "Fecha", "gravedad": "Gravedad",
-                        "tipo_accidente": "Tipo", "dist_m": "Distancia (m)"}),
-                        use_container_width=True, hide_index=True)
+                        "tipo_accidente": "Tipo", "dist_m": "Distancia (m)"}))
                     st.caption("`$geoNear` ordena por distancia y **requiere** el índice 2dsphere.")
                 else:
                     st.info("Sin siniestros dentro del radio para `$geoNear`.")
@@ -1249,8 +1274,7 @@ elif pagina == "🗄️ Consulta MongoDB":
         st.divider()
         st.subheader("Cobertura geoespacial por país")
         cov_df["Cobertura %"] = (cov_df["Con coords"] / cov_df["Documentos"] * 100).round(1)
-        st.dataframe(cov_df.sort_values("Documentos", ascending=False),
-                     use_container_width=True, hide_index=True)
+        tabla(cov_df.sort_values("Documentos", ascending=False))
         st.caption("**Limitación geoespacial:** UY 100 % · BR 33,8 % · ES 0 %. España deriva la "
                    "ubicación de centroides de provincia (sin coordenada de evento); en Brasil "
                    "RENAEST tiene ≈55 % de coordenadas nulas. Cobertura global ≈ 33,0 % (§4.3.9).")
@@ -1308,9 +1332,7 @@ elif pagina == "✅ Calidad & Cobertura":
                 x_title="País", y_title="% de registros"), use_container_width=True)
             st.caption("% de registros con coordenadas válidas y con enriquecimiento climático")
         with c2:
-            st.dataframe(
-                dfq[["pais", "n", "% coords", "% clima", "% gravedad"]].rename(columns={"pais": "País"}),
-                use_container_width=True, hide_index=True)
+            tabla(dfq[["pais", "n", "% coords", "% clima", "% gravedad"]].rename(columns={"pais": "País"}))
         st.divider()
 
         st.subheader("Distribución de gravedad por país (%)")
@@ -1323,7 +1345,7 @@ elif pagina == "✅ Calidad & Cobertura":
         st.plotly_chart(charts.barras(
             grav_piv, color=colores_sev(GRAVEDADES), height=340,
             x_title="País", y_title="% del total del país"), use_container_width=True)
-        st.dataframe(grav_piv.round(2), use_container_width=True)
+        tabla(grav_piv.round(2), hide_index=False)
         leyenda_severidad()
         st.caption("% sobre el total de cada país.")
 
