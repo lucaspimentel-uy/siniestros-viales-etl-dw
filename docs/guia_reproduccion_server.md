@@ -71,10 +71,13 @@ esos nombres en `/etc/hosts`), el URI de replica set completo funciona y aporta
 
 ## 1. Requisitos del servidor
 
-- **SO:** Linux (probado en local sobre Windows 11; el target server es Linux).
+- **SO:** Linux / **Ubuntu** (server institucional UTEC). Probado en local sobre Windows 11.
+- **Entorno de trabajo:** **JupyterNotebook** — todos los comandos de esta guía se
+  ejecutan desde su **terminal** (New → Terminal), no en celdas de notebook. El
+  `export APP_ENV=server` y los `python etl/...` van en esa terminal bash.
 - **Python 3.10+** (en local se validó con **3.13**; ver nota de `pyproj` en §6).
 - **Docker + Docker Compose** (si las BD corren contenedorizadas) **o** PostgreSQL 15
-  y MongoDB 6.0 nativos.
+  y MongoDB 6.0 nativos / institucionales.
 - **Disco:** ≥ 15 GB libres (PostgreSQL llega a ~12 GB con 9,3 M registros).
 - **RAM:** 8 GB mínimo, 16 GB recomendado (Brasil se carga en chunks de 200 K).
 
@@ -95,6 +98,32 @@ git checkout feature/m7-dashboard
 ---
 
 ## 3. Crear los archivos `.env` (gitignored)
+
+### 3.0 Información del server a recolectar PRIMERO
+
+El server UTEC ya tiene PostgreSQL y MongoDB con **usuarios propios que difieren
+de los de local**. Para completar `config/.env.server` y **estandarizar** (mismos
+nombres y contraseñas que local) hay que recolectar:
+
+- [ ] **PostgreSQL**: host/IP, puerto, nombre de la BD, y los **usuarios existentes**
+      (nombre + contraseña) con sus roles (¿hay un superusuario para crear/renombrar
+      usuarios?).
+- [ ] **MongoDB**: host/IP, puerto, nombre de la BD/authSource, **usuarios existentes**
+      (nombre + contraseña), y si es **nodo único** (→ `directConnection=true`) o
+      **replica set** (→ URI con los nodos + `replicaSet=`).
+- [ ] Acceso de **superusuario/admin** para alinear credenciales (crear `etl_user`/
+      `etl_mongo`/`dashboard_user`/`dashboard_mongo` con las contraseñas de local,
+      o cambiar las de los existentes).
+
+> **Estandarización de usuarios:** el objetivo es que server y local usen los
+> **mismos** nombres y contraseñas (tabla §0). Como en el server difieren, hay dos
+> caminos: (a) **crear** los usuarios estándar en el server (con `sql/02_roles.sql`
+> y `mongo/02_usuarios.js`, que ya los definen) y usarlos; o (b) si no se pueden
+> crear, poner en `config/.env.server` los **nombres/contraseñas reales del server**.
+> La opción (a) mantiene los scripts idénticos. Confirmar cuál aplica al recolectar
+> los datos de arriba.
+
+---
 
 Hay **dos** archivos `.env` con propósitos distintos:
 
@@ -143,10 +172,11 @@ Esto crea automáticamente (vía los volúmenes montados en `docker-compose.yml`
 ### Opción B — PostgreSQL / MongoDB nativos en el server
 
 ```bash
-# PostgreSQL: como superusuario
-psql -U siniestros_user -d siniestros_db -f sql/init.sql
-psql -U siniestros_user -d siniestros_db -f sql/02_roles.sql
+# PostgreSQL: como superusuario (orden importa)
+psql -U siniestros_user -d siniestros_db -f sql/init.sql            # esquema + clave_natural + UNIQUE
+psql -U siniestros_user -d siniestros_db -f sql/02_roles.sql        # roles/usuarios
 psql -U siniestros_user -d siniestros_db -f sql/ddl_indicador_who.sql
+psql -U siniestros_user -d siniestros_db -f sql/vistas_dashboard.sql  # matviews mv_acc_* (dueño: etl_writer)
 
 # MongoDB: como mongo_admin
 mongosh -u mongo_admin -p "$MONGO_PASSWORD" --authenticationDatabase admin \
@@ -154,6 +184,12 @@ mongosh -u mongo_admin -p "$MONGO_PASSWORD" --authenticationDatabase admin \
 mongosh -u mongo_admin -p "$MONGO_PASSWORD" --authenticationDatabase admin \
         mongo/02_usuarios.js
 ```
+
+> **Modelo de idempotencia** (ver `docs/refactor_idempotencia.md`): `sql/init.sql`
+> ya define `accidentes.clave_natural` + las `UNIQUE` de dimensiones que habilitan
+> el UPSERT. Si el server tenía un esquema viejo (sin esas constraints), recrearlo:
+> `psql -U siniestros_user -d siniestros_db -c "DROP SCHEMA IF EXISTS proyecto CASCADE;"`
+> y volver a aplicar los 4 scripts en orden.
 
 En este caso, en `config/.env.server` poner `PG_HOST=localhost` y un `MONGO_URI`
 acorde a la topología real (replica set o nodo único con `directConnection`).
@@ -196,33 +232,38 @@ Exportar el perfil **una vez por shell**:
 export APP_ENV=server
 ```
 
+> **Idempotencia (modelo nuevo, ver `docs/refactor_idempotencia.md`):** por
+> defecto el ETL hace **UPSERT por clave natural** — NO borra nada y reconcilia.
+> Re-ejecutarlo N veces deja el mismo estado final (0 duplicados). El flag
+> `--rebuild` fuerza `TRUNCATE`+recarga de cero.
+
 ### 7.1 Carga completa (producción)
 
 ```bash
-# Recomendado: país por país, Brasil en chunks (evita OOM con 8,4 M filas)
+# Primera carga del server (DB recién creada) — reconstrucción de cero:
+python etl/main_por_pais.py --rebuild
+
+# Cargas posteriores (incremental/re-sincronización idempotente, sin borrar):
 python etl/main_por_pais.py
 ```
 
-Tiempo estimado: Uruguay ~5 min · España ~8 min · Brasil ~60 min · **~75 min**.
+`main_por_pais.py` procesa país por país y Brasil en chunks (evita OOM con 8,4 M
+filas). Tiempo estimado: Uruguay ~5 min · España ~8 min · Brasil ~60 min · **~75 min**.
+Al terminar refresca las matviews `mv_acc_*` automáticamente.
 
 ### 7.2 Prueba rápida con muestra de 10 000 filas por país
 
 Útil para validar `config.py` + el pipeline de punta a punta sin cargar todo:
 
 ```bash
-ETL_MAX_ROWS=10000 python etl/main.py
-# o, por el camino país-por-país (Brasil también respeta el límite):
-ETL_MAX_ROWS=10000 python etl/main_por_pais.py
+ETL_MAX_ROWS=10000 python etl/main.py --rebuild   # baseline limpio
+ETL_MAX_ROWS=10000 python etl/main.py             # 2ª corrida = idempotente (0 nuevos)
 ```
 
 > `ETL_MAX_ROWS` se lee en `config.py` y lo respetan **las tres** fuentes,
-> incluido el lector en chunks de Brasil (`extract_brasil_chunks.py`).
-> `ETL_MAX_ROWS=0` (o sin definir) = sin límite (carga completa).
->
-> ⚠️ **Ambos `main*` son destructivos**: empiezan con `limpiar_tablas()`
-> (`DELETE` de `accidentes`/`ubicacion`/`vehiculo`/`rechazados`) y
-> `db.accidentes.drop()`. Re-ejecutar = idempotente (mismo estado final), pero
-> borra la carga anterior.
+> incluido el lector en chunks de Brasil. `ETL_MAX_ROWS=0` (o sin definir) = sin
+> límite. Correr dos veces y verificar que los conteos NO cambian demuestra la
+> idempotencia (ver §11).
 
 ### 7.3 Windows / consola con emojis
 
@@ -254,7 +295,18 @@ pip install pytest
 pytest tests/ -v
 ```
 
-Resultado esperado en producción: **51 passed, 1 skipped, 0 failed**.
+Los tests están actualizados al **modelo nuevo** (clave_natural, dimensiones
+deduplicadas, idempotencia por UPSERT): verifican unicidad/completitud de
+`clave_natural` (PG y Mongo), idempotencia por UPSERT (corre el lote 2× y
+comprueba que no duplica) y el resto de las 4 dimensiones DAMA.
+
+- **Sobre la muestra de 10k/país** (validación local/server): **44 passed,
+  11 skipped** — los 11 skips son los tests de **volumen de producción**
+  (≥ 8 M) y los `cdc_control` de producción, que se saltan solos cuando la BD
+  no tiene el volumen full.
+- **Sobre la carga full de producción**: además pasan los tests de volumen
+  (Brasil ≥ 7 M, etc.); los skips se reducen a los `cdc_control` si esa tabla
+  no está poblada por una corrida de CDC.
 
 ---
 
@@ -300,6 +352,16 @@ db.accidentes.aggregate([
 ]);
 ```
 
+**Verificar idempotencia** (correr el ETL 2× y comprobar que NO crece):
+
+```sql
+-- Antes y después de re-ejecutar `python etl/main_por_pais.py` (sin --rebuild):
+SELECT COUNT(*) FROM proyecto.accidentes;                 -- debe ser idéntico
+SELECT COUNT(*) = COUNT(DISTINCT clave_natural) AS sin_duplicados
+FROM proyecto.accidentes;                                  -- debe ser TRUE
+```
+En la 2ª corrida el log del ETL muestra `0 nuevos / N modificados` por país.
+
 > **Gotcha `/dev/shm`:** si PostgreSQL corre en Docker, las **agregaciones
 > grandes** pueden fallar con `could not resize shared memory segment ... No
 > space left on device` (workers paralelos sobre el `/dev/shm` de 64 MB del
@@ -330,9 +392,12 @@ db.accidentes.aggregate([
 | `UnicodeEncodeError` al imprimir emojis (Windows) | stdout en cp1252 | `PYTHONUTF8=1 PYTHONIOENCODING=utf-8` |
 | `could not resize shared memory segment` | `/dev/shm` de 64 MB en el contenedor PG | `SET max_parallel_workers_per_gather=0` o `shm_size: 1gb` |
 | OOM al cargar Brasil | 8,4 M filas en memoria | usar `main_por_pais.py`; si persiste, bajar `chunk_size` a 100000 |
+| `must be owner of materialized view` al refrescar | matview de otro dueño | `sql/vistas_dashboard.sql` ya las hace `OWNER TO etl_writer` (reaplicarlo) |
+| `null value in column "clave_natural"` | esquema viejo o transform desactualizado | recrear esquema (§4 Opción B) con `sql/init.sql` actual |
 
 ---
 
 *Guía de despliegue/estandarización. Complementa `README.md` (operación local),
-`docs/sesion_config_centralizada.md` (diseño de `config.py`) y `CLAUDE.md`
+`docs/sesion_config_centralizada.md` (diseño de `config.py`),
+`docs/refactor_idempotencia.md` (modelo UPSERT/idempotencia) y `CLAUDE.md`
 (estado objetivo).*
