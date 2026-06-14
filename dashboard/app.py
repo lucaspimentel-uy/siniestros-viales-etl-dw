@@ -27,13 +27,14 @@ from config import (
     MONGO_DB, get_mongo_client,
 )
 from constants import (  # fuente única de verdad visual (ver dashboard/constants.py)
-    GRAVEDADES, POBLACION, PAISES, PLOTLY_TEMPLATE,
+    GRAVEDADES, POBLACION, PAISES,
     COLOR_SEVERIDAD, COLOR_PAIS, ETIQUETA_SEVERIDAD,
     NOTA_BRASIL, NOTA_ESPANA, NOTA_GEO, NOTA_RENAEST_2018, NOTA_COVID, FUENTE,
     etiqueta_sev, color_sev, colores_sev,
     color_sev_rgb, fmt_int, fmt_num, fmt_pct,
 )
 import ui  # capa de shell visual (CSS, hero, navbar, footer)
+import charts  # fábrica de figuras Plotly estilizadas (unifica el look de los charts)
 
 # ── Constantes derivadas de la paleta central (color-blind safe, WCAG AA) ────
 COLORES = colores_sev(GRAVEDADES)  # [fatal, grave, leve, solo_danos]
@@ -95,15 +96,12 @@ def kpi(col, label, value, delta=None, help=None, inverse=True):
                   delta_color=("inverse" if inverse else "normal"), help=help)
 
 def estilo(fig, **kw):
-    """Plantilla limpia (plotly_white) + márgenes parejos + formato numérico es-UY.
+    """Plantilla limpia + formato es-UY. Delega en charts.estilizar (fuente única).
 
-    `separators=",."` ⇒ decimal "," y miles "." en hovers y ejes (locale es-UY).
+    Se mantiene este alias para no tocar las decenas de figuras Plotly que ya
+    llamaban `estilo(fig, ...)`; toda la apariencia vive ahora en charts.estilizar.
     """
-    fig.update_layout(template=PLOTLY_TEMPLATE, separators=",.",
-                      margin=dict(l=10, r=10, t=50, b=10))
-    if kw:
-        fig.update_layout(**kw)
-    return fig
+    return charts.estilizar(fig, **kw)
 
 def leyenda_severidad(sin_dato=False):
     """Leyenda de severidad con muestras de color reales (coincide con la paleta del mapa)."""
@@ -195,18 +193,24 @@ if pagina == "🏠 Resumen General":
         c1, c2 = st.columns(2)
         with c1:
             st.subheader("Tasa de siniestros / 100k hab.")
-            st.bar_chart(df.set_index("pais")["siniestros_100k"])
+            st.plotly_chart(charts.barras(
+                df.set_index("pais")["siniestros_100k"], height=300,
+                y_title="Siniestros / 100.000 hab."), use_container_width=True)
         with c2:
             st.subheader("Tasa de fatales / 100k hab.")
-            st.bar_chart(df.set_index("pais")["fatales_100k"])
+            st.plotly_chart(charts.barras(
+                df.set_index("pais")["fatales_100k"], height=300,
+                y_title="Fatales / 100.000 hab."), use_container_width=True)
 
         st.subheader("Distribución % por gravedad y país")
-        # 3 columnas → 3 colores (fatal / grave+leve / solo_danos). Antes se pasaban
-        # los 4 colores de COLORES y Streamlit lanzaba StreamlitAPIException.
-        st.bar_chart(
-            df.set_index("pais")[["pct_fatal", "pct_con_victimas", "pct_sin_victimas"]],
-            color=[COLOR_SEVERIDAD["fatal"], COLOR_SEVERIDAD["grave"], COLOR_SEVERIDAD["solo_danos"]]
-        )
+        # 3 columnas → 3 colores (fatal / grave+leve / solo_danos), rotuladas para
+        # la leyenda. La paleta es la de severidad central (color-blind safe).
+        df_g3 = df.set_index("pais")[["pct_fatal", "pct_con_victimas", "pct_sin_victimas"]].rename(
+            columns={"pct_fatal": "Fatal", "pct_con_victimas": "Grave + leve",
+                     "pct_sin_victimas": "Solo daños"})
+        st.plotly_chart(charts.barras(
+            df_g3, color=[COLOR_SEVERIDAD["fatal"], COLOR_SEVERIDAD["grave"], COLOR_SEVERIDAD["solo_danos"]],
+            height=320, y_title="% del total del país"), use_container_width=True)
 
         st.divider()
         st.subheader("Distribución global por gravedad (%)")
@@ -297,7 +301,10 @@ elif pagina == "📈 Evolución Temporal":
         c1, c2 = st.columns(2)
         with c1:
             st.subheader("Variación interanual (%)")
-            st.bar_chart(df_var.dropna().set_index("anio")["variacion_pct"])
+            st.plotly_chart(charts.barras(
+                df_var.dropna().set_index("anio")["variacion_pct"], color=charts.PRIMARY,
+                height=320, x_title="Año", y_title="Variación interanual (%)"),
+                use_container_width=True)
         with c2:
             st.dataframe(df_var.rename(columns={"anio":"Año","total":"Total","variacion_pct":"Variación %"}),
                          use_container_width=True, hide_index=True)
@@ -351,10 +358,14 @@ elif pagina == "🌍 Comparativa por País":
         c1, c2 = st.columns(2)
         with c1:
             st.subheader("% Fatal por país")
-            st.bar_chart(df_mort.set_index("pais")["pct_fatal"])
+            st.plotly_chart(charts.barras(
+                df_mort.set_index("pais")["pct_fatal"], height=300,
+                y_title="% Fatal"), use_container_width=True)
         with c2:
             st.subheader("Fatales / 100k hab.")
-            st.bar_chart(df_mort.set_index("pais")["fatales_100k"])
+            st.plotly_chart(charts.barras(
+                df_mort.set_index("pais")["fatales_100k"], height=300,
+                y_title="Fatales / 100.000 hab."), use_container_width=True)
         st.dataframe(df_mort[["pais","total","fatales","pct_fatal","siniestros_100k","fatales_100k"]].rename(columns={
             "pais":"País","total":"Total","fatales":"Fatales",
             "pct_fatal":"% Fatal","siniestros_100k":"Siniestros/100k","fatales_100k":"Fatales/100k"
@@ -369,7 +380,10 @@ elif pagina == "🌍 Comparativa por País":
             WHERE anio BETWEEN 2018 AND 2025
             ORDER BY anio, pais
         """)
-        st.line_chart(df_anual.pivot(index="anio", columns="pais", values="pct_fatal").fillna(0))
+        st.plotly_chart(charts.lineas(
+            df_anual.pivot(index="anio", columns="pais", values="pct_fatal").fillna(0),
+            height=360, x_title="Año", y_title="% fatales / total",
+            xaxis=dict(tickmode="linear", dtick=1)), use_container_width=True)
         st.caption("Eje Y: % fatales / total por año y país")
         st.divider()
 
@@ -382,7 +396,10 @@ elif pagina == "🌍 Comparativa por País":
         totales_p = df_dia.groupby("pais")["total"].sum().to_dict()
         df_dia["pct"] = df_dia.apply(
             lambda r: round(r["total"] / totales_p[r["pais"]] * 100, 2), axis=1)
-        st.bar_chart(df_dia.pivot_table(index="dia", columns="pais", values="pct", aggfunc="sum").fillna(0))
+        st.plotly_chart(charts.barras(
+            df_dia.pivot_table(index="dia", columns="pais", values="pct", aggfunc="sum").fillna(0),
+            height=360, x_title="Día de la semana", y_title="% del total del país"),
+            use_container_width=True)
         st.caption("Eje Y: % del total de siniestros por país")
 
     except Exception as e:
@@ -457,10 +474,14 @@ elif pagina == "⚠️ Distribución de Gravedad":
         c1, c2 = st.columns(2)
         with c1:
             st.subheader(f"% siniestros por hora — {pais_sel}")
-            st.bar_chart(df_h["pct_total"])
+            st.plotly_chart(charts.barras(
+                df_h["pct_total"], color=charts.PRIMARY, height=320,
+                x_title="Hora", y_title="% del total"), use_container_width=True)
         with c2:
             st.subheader(f"% fatales por hora — {pais_sel}")
-            st.bar_chart(df_h["pct_fatal"], color=COLOR_SEVERIDAD["fatal"])
+            st.plotly_chart(charts.barras(
+                df_h["pct_fatal"], color=COLOR_SEVERIDAD["fatal"], height=320,
+                x_title="Hora", y_title="% fatales"), use_container_width=True)
         st.divider()
 
         st.markdown("> ❓ **Q4:** % de siniestros y fatales por día de semana")
@@ -486,11 +507,15 @@ elif pagina == "⚠️ Distribución de Gravedad":
         with c1:
             st.subheader("% siniestros por día y país")
             piv_t, col_t = _pivot_dia("pct_total", "sum")
-            st.bar_chart(piv_t, color=col_t)
+            st.plotly_chart(charts.barras(piv_t, color=col_t, height=340,
+                x_title="Día de la semana", y_title="% del total del país"),
+                use_container_width=True)
         with c2:
             st.subheader("% fatales por día y país")
             piv_f, col_f = _pivot_dia("pct_fatal", "mean")
-            st.bar_chart(piv_f, color=col_f)
+            st.plotly_chart(charts.barras(piv_f, color=col_f, height=340,
+                x_title="Día de la semana", y_title="% fatales"),
+                use_container_width=True)
 
     except Exception as e:
         st.error("Error cargando datos.")
@@ -618,10 +643,16 @@ elif pagina == "🗺️ Distribución Geográfica":
         c1, c2 = st.columns(2)
         with c1:
             st.subheader("% del total de siniestros")
-            st.bar_chart(df_region.set_index("region")["pct_total"])
+            st.plotly_chart(charts.barras(
+                df_region.set_index("region")["pct_total"].sort_values(),
+                color=charts.PRIMARY, horizontal=True, height=460,
+                x_title="Región", y_title="% del total"), use_container_width=True)
         with c2:
             st.subheader("% fatal por región")
-            st.bar_chart(df_region.set_index("region")["pct_fatal"])
+            st.plotly_chart(charts.barras(
+                df_region.set_index("region")["pct_fatal"].sort_values(),
+                color=COLOR_SEVERIDAD["fatal"], horizontal=True, height=460,
+                x_title="Región", y_title="% Fatal"), use_container_width=True)
         st.dataframe(df_region.rename(columns={
             "region":"Región","total":"Total","fatales":"Fatales",
             "pct_total":"% del total","pct_fatal":"% Fatal"
@@ -745,10 +776,16 @@ elif pagina == "🌤️ Análisis Climático":
         c1, c2 = st.columns(2)
         with c1:
             st.subheader(f"% siniestros por clima — {pais_clima}")
-            st.bar_chart(df_est.set_index("estado_climatico")["pct_siniestros"])
+            st.plotly_chart(charts.barras(
+                df_est.set_index("estado_climatico")["pct_siniestros"].sort_values(),
+                color=charts.PRIMARY, horizontal=True, height=360,
+                x_title="Estado climático", y_title="% siniestros"), use_container_width=True)
         with c2:
             st.subheader(f"% fatal por clima — {pais_clima}")
-            st.bar_chart(df_est.set_index("estado_climatico")["pct_fatal"])
+            st.plotly_chart(charts.barras(
+                df_est.set_index("estado_climatico")["pct_fatal"].sort_values(),
+                color=COLOR_SEVERIDAD["fatal"], horizontal=True, height=360,
+                x_title="Estado climático", y_title="% fatal"), use_container_width=True)
         st.divider()
 
         df_pob = query("""
@@ -763,13 +800,19 @@ elif pagina == "🌤️ Análisis Climático":
         c1, c2, c3 = st.columns(3)
         with c1:
             st.subheader("Siniestros / 100k hab.")
-            st.bar_chart(df_pob.set_index("pais")["siniestros_100k"])
+            st.plotly_chart(charts.barras(
+                df_pob.set_index("pais")["siniestros_100k"], height=280,
+                y_title="Siniestros / 100.000 hab."), use_container_width=True)
         with c2:
             st.subheader("Fatales / 100k hab.")
-            st.bar_chart(df_pob.set_index("pais")["fatales_100k"])
+            st.plotly_chart(charts.barras(
+                df_pob.set_index("pais")["fatales_100k"], height=280,
+                y_title="Fatales / 100.000 hab."), use_container_width=True)
         with c3:
             st.subheader("% Fatal global")
-            st.bar_chart(df_pob.set_index("pais")["pct_fatal"])
+            st.plotly_chart(charts.barras(
+                df_pob.set_index("pais")["pct_fatal"], height=280,
+                y_title="% Fatal"), use_container_width=True)
 
     except Exception as e:
         st.error("Error cargando datos climáticos.")
@@ -1260,7 +1303,9 @@ elif pagina == "✅ Calidad & Cobertura":
         st.subheader("Cobertura por país")
         c1, c2 = st.columns(2)
         with c1:
-            st.bar_chart(dfq.set_index("pais")[["% coords", "% clima"]])
+            st.plotly_chart(charts.barras(
+                dfq.set_index("pais")[["% coords", "% clima"]], height=320,
+                x_title="País", y_title="% de registros"), use_container_width=True)
             st.caption("% de registros con coordenadas válidas y con enriquecimiento climático")
         with c2:
             st.dataframe(
@@ -1275,7 +1320,9 @@ elif pagina == "✅ Calidad & Cobertura":
         grav_piv = (grav_pct.set_index("pais")[GRAVEDADES]
                     .reindex([p for p in PAISES if p in set(grav_pct["pais"])])
                     .rename(columns=ETIQUETA_SEVERIDAD))
-        st.bar_chart(grav_piv, color=colores_sev(GRAVEDADES))
+        st.plotly_chart(charts.barras(
+            grav_piv, color=colores_sev(GRAVEDADES), height=340,
+            x_title="País", y_title="% del total del país"), use_container_width=True)
         st.dataframe(grav_piv.round(2), use_container_width=True)
         leyenda_severidad()
         st.caption("% sobre el total de cada país.")
