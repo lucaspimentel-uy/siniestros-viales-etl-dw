@@ -18,15 +18,18 @@ PRIMARY = "#0B5394"   # acento institucional (coherente con .streamlit/config.to
 # ── Variables de color (única fuente: constants.COLOR_SEVERIDAD) ─────────────
 _VARS = f""":root {{
   --primary:{PRIMARY}; --primary-d:#083a68;
-  --bg:#F7F9FB; --card:#FFFFFF; --text:#1F2937; --muted:#5B6677;
-  --border:#E5E9F0;
+  --bg:#F6F8FB; --card:#FFFFFF; --text:#1F2937; --muted:#5B6677;
+  --border:#E5E9F0; --grid:#EEF1F5;
+  --radius:14px;
+  --shadow:0 1px 3px rgba(16,24,40,.06);
+  --shadow-h:0 8px 24px rgba(16,24,40,.12);
   --fatal:{COLOR_SEVERIDAD['fatal']}; --grave:{COLOR_SEVERIDAD['grave']};
   --leve:{COLOR_SEVERIDAD['leve']}; --solo:{COLOR_SEVERIDAD['solo_danos']};
 }}"""
 
 # ── Reglas (string plano: las llaves CSS son literales, sin f-string) ────────
 _RULES = """
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
 html, body, [data-testid="stAppViewContainer"], [class*="css"] {
   font-family: 'Inter', -apple-system, 'Segoe UI', sans-serif;
@@ -44,54 +47,96 @@ section[data-testid="stSidebar"], [data-testid="collapsedControl"],
 
 /* Contenedor principal: ancho cómodo y menos padding superior */
 .block-container, [data-testid="stMainBlockContainer"] {
-  padding-top: 1.1rem; padding-bottom: 2.2rem; max-width: 1320px;
+  padding-top: 1.1rem; padding-bottom: 2.4rem; max-width: 1320px;
 }
 
-/* Hero header por sección */
+/* Barra de scroll discreta acorde a la paleta */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #C7D0DC; border-radius: 6px; }
+::-webkit-scrollbar-thumb:hover { background: #AEB9C8; }
+
+/* Hero header por sección (banner con gradiente + brillo decorativo) */
 .lidia-hero {
-  background: linear-gradient(95deg, var(--primary), #1565C0);
-  color: #fff; padding: 18px 24px; border-radius: 14px; margin: 0 0 16px 0;
-  box-shadow: 0 3px 10px rgba(11,83,148,.18);
+  position: relative; overflow: hidden;
+  background: linear-gradient(110deg, var(--primary-d) 0%, var(--primary) 48%, #1565C0 100%);
+  color: #fff; padding: 22px 28px; border-radius: 16px; margin: 0 0 18px 0;
+  box-shadow: 0 6px 22px rgba(11,83,148,.22);
 }
-.lidia-hero-title { font-size: 1.55rem; font-weight: 700; letter-spacing: .2px; line-height: 1.2; }
-.lidia-hero-sub   { font-size: .95rem; font-weight: 400; opacity: .92; margin-top: 5px; }
+.lidia-hero::after {
+  content: ""; position: absolute; right: -50px; top: -70px;
+  width: 240px; height: 240px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,.16), transparent 70%);
+}
+.lidia-hero-title { position: relative; font-size: 1.7rem; font-weight: 800; letter-spacing: .2px; line-height: 1.2; }
+.lidia-hero-sub   { position: relative; font-size: .95rem; font-weight: 400; opacity: .93; margin-top: 6px; max-width: 86ch; }
 
-/* Tarjetas KPI: se estiliza el contenedor con borde que envuelve cada st.metric */
+/* Tarjetas KPI: se estiliza el contenedor con borde que envuelve cada st.metric.
+   Hover con leve elevación para reforzar la jerarquía de "tarjeta". */
 div[data-testid="stVerticalBlockBorderWrapper"]:has([data-testid="stMetric"]) {
   background: var(--card); border: 1px solid var(--border) !important;
   border-left: 4px solid var(--primary) !important; border-radius: 12px;
-  padding: 4px 10px; box-shadow: 0 1px 4px rgba(16,24,40,.06);
+  padding: 6px 16px 12px; box-shadow: var(--shadow);
+  transition: box-shadow .18s ease, transform .18s ease;
 }
-[data-testid="stMetricValue"] { font-size: 1.7rem; font-weight: 700; color: var(--text); }
+div[data-testid="stVerticalBlockBorderWrapper"]:has([data-testid="stMetric"]):hover {
+  box-shadow: var(--shadow-h); transform: translateY(-2px);
+}
+[data-testid="stMetricValue"] {
+  font-size: 1.85rem; font-weight: 700; color: var(--text);
+  font-variant-numeric: tabular-nums; line-height: 1.15;
+}
 [data-testid="stMetricLabel"] p {
-  font-size: .72rem; text-transform: uppercase; letter-spacing: .5px;
-  color: var(--muted); font-weight: 600;
+  font-size: .72rem; text-transform: uppercase; letter-spacing: .6px;
+  color: var(--muted); font-weight: 700;
+}
+[data-testid="stMetricDelta"] { font-weight: 600; font-size: .82rem; }
+
+/* Charts como tarjetas */
+[data-testid="stPlotlyChart"] {
+  background: var(--card); border: 1px solid #E9EDF2; border-radius: var(--radius);
+  padding: 6px 10px; box-shadow: var(--shadow);
 }
 
-/* Charts y tablas como tarjetas */
-[data-testid="stPlotlyChart"], [data-testid="stDataFrame"], [data-testid="stTable"] {
-  background: var(--card); border: 1px solid #E9EDF2; border-radius: 12px;
-  padding: 8px; box-shadow: 0 1px 3px rgba(16,24,40,.05);
+/* Tablas como tarjetas (la grilla canvas no admite zebra por CSS; el formato
+   es-UY y el resaltado se aplican vía pandas Styler en app.tabla). */
+[data-testid="stDataFrame"], [data-testid="stTable"] {
+  background: var(--card); border: 1px solid #E9EDF2; border-radius: var(--radius);
+  padding: 4px; box-shadow: var(--shadow);
+}
+
+/* Mapas (pydeck) también como tarjeta para no romper el ritmo visual */
+[data-testid="stDeckGlJsonChart"] {
+  border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow);
 }
 
 /* Jerarquía tipográfica de subtítulos de sección */
-.block-container h2 { color: var(--text); font-weight: 700; }
+.block-container h2 { color: var(--text); font-weight: 700; letter-spacing: -.01em; }
 .block-container h3 {
   color: var(--primary); font-weight: 600;
-  border-bottom: 1px solid #EEF1F5; padding-bottom: 4px; margin-top: .4rem;
+  border-bottom: 1px solid var(--grid); padding-bottom: 4px; margin-top: .5rem;
 }
+
+/* Separadores y etiquetas de widgets */
+.block-container hr { margin: 1rem 0; border: none; border-top: 1px solid var(--border); }
+[data-testid="stWidgetLabel"] p { font-weight: 600; color: var(--muted); font-size: .8rem; }
+[data-testid="stCaptionContainer"] p, [data-testid="stCaptionContainer"] { color: var(--muted); }
+
+/* Alertas (info/warning/success/error) con esquinas suaves */
+[data-testid="stAlert"], [data-testid="stNotification"] { border-radius: 10px; }
 
 /* Blockquotes (las preguntas «> ❓ Qx») */
 .block-container blockquote {
   border-left: 3px solid var(--primary); background: #F4F8FC;
-  padding: 8px 14px; border-radius: 8px; color: #33414F;
+  padding: 10px 16px; border-radius: 8px; color: #33414F;
 }
+.block-container blockquote p { margin: 0; }
 
 /* Footer informativo */
 .lidia-footer {
-  color: var(--muted); font-size: .8rem; text-align: center;
-  padding: 10px 0 0 0; border-top: 1px solid var(--border); margin-top: 8px;
+  color: var(--muted); font-size: .8rem; text-align: center; line-height: 1.75;
+  padding: 14px 0 4px 0; border-top: 1px solid var(--border); margin-top: 18px;
 }
+.lidia-footer b { color: var(--text); }
 """
 
 CSS = _VARS + _RULES
@@ -122,18 +167,20 @@ def render_navbar(items, icons=None, key="nav"):
         orientation="horizontal", key=key,
         styles={
             "container": {
-                "padding": "0.4rem 0.5rem", "background-color": "#FFFFFF",
-                "border-radius": "12px", "box-shadow": "0 1px 4px rgba(16,24,40,.06)",
-                "margin-bottom": "0.7rem", "flex-wrap": "wrap",
+                "padding": "0.45rem 0.55rem", "background-color": "#FFFFFF",
+                "border": "1px solid #E5E9F0",
+                "border-radius": "14px", "box-shadow": "0 1px 3px rgba(16,24,40,.06)",
+                "margin-bottom": "0.8rem", "flex-wrap": "wrap",
             },
             "icon": {"color": PRIMARY, "font-size": "0.95rem"},
             "nav-link": {
                 "font-size": "0.82rem", "font-weight": "500", "color": "#1F2937",
-                "padding": "0.35rem 0.7rem", "margin": "1px 2px", "border-radius": "8px",
-                "--hover-color": "#EEF3F9",
+                "padding": "0.4rem 0.8rem", "margin": "2px 3px", "border-radius": "9px",
+                "transition": "all .15s ease", "--hover-color": "#EEF3F9",
             },
             "nav-link-selected": {
                 "background-color": PRIMARY, "color": "#FFFFFF", "font-weight": "600",
+                "box-shadow": "0 2px 8px rgba(11,83,148,.30)",
             },
         },
     )
