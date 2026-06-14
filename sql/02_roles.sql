@@ -2,10 +2,16 @@
 -- ROLES Y USUARIOS — Seguridad PostgreSQL
 -- Proyecto LIDIA | UTEC ITR Norte 2026
 -- ============================================================
--- IMPORTANTE: Ejecutar conectado como superusuario (siniestros_user).
--- Este script es idempotente: usa DO $$ ... END $$ para no fallar
--- si los roles/usuarios ya existen.
+-- IMPORTANTE: Ejecutar conectado como superusuario (local: siniestros_user;
+-- server UTEC: grp04). Idempotente: usa DO $$ ... END $$ para no fallar si los
+-- roles/usuarios ya existen.
 -- ============================================================
+-- Nombre de la BD configurable (para el GRANT CONNECT). Default = local.
+-- En el server: psql -v dbname=grp04db -f sql/02_roles.sql
+\if :{?dbname}
+\else
+  \set dbname siniestros_db
+\endif
 
 -- ------------------------------------------------------------
 -- 1. ROLES (sin LOGIN — agrupan permisos)
@@ -92,8 +98,8 @@ $$;
 GRANT etl_writer TO etl_user;
 
 -- Acceso a la base de datos para los nuevos usuarios
-GRANT CONNECT ON DATABASE siniestros_db TO dashboard_user;
-GRANT CONNECT ON DATABASE siniestros_db TO etl_user;
+GRANT CONNECT ON DATABASE :"dbname" TO dashboard_user;
+GRANT CONNECT ON DATABASE :"dbname" TO etl_user;
 
 -- ------------------------------------------------------------
 -- 4. VERIFICACIÓN

@@ -23,6 +23,18 @@
 SET search_path TO proyecto, public;
 SET max_parallel_workers_per_gather = 0;   -- coherente con el entorno (§4.2.6)
 
+-- Roles configurables (portabilidad local ↔ server). Por defecto los de LOCAL.
+-- En el server UTEC, override en la línea de comandos:
+--   psql -v etl_role=siniestros_etl -v read_role=siniestros_lector -f sql/vistas_dashboard.sql
+\if :{?etl_role}
+\else
+  \set etl_role etl_writer
+\endif
+\if :{?read_role}
+\else
+  \set read_role lector
+\endif
+
 -- ------------------------------------------------------------
 -- 1) HECHOS POR PAÍS × AÑO  → base de Q1, Q2, Q10, WHO, Resumen y Calidad
 --    Incluye buckets de gravedad y flags de cobertura (coords/clima) para no
@@ -164,7 +176,7 @@ GRANT SELECT ON
     proyecto.mv_acc_region_pais,
     proyecto.mv_acc_clima_lluvia,
     proyecto.mv_acc_clima_estado
-TO lector;
+TO :"read_role";
 
 -- ------------------------------------------------------------
 -- PROPIETARIO — el ETL (rol etl_writer) debe poder REFRESH.
@@ -173,14 +185,14 @@ TO lector;
 -- carga (refrescar_matviews en loader_postgres). El dashboard sigue leyendo
 -- como `lector` vía el GRANT SELECT de arriba.
 -- ------------------------------------------------------------
-ALTER MATERIALIZED VIEW proyecto.mv_acc_anio_pais     OWNER TO etl_writer;
-ALTER MATERIALIZED VIEW proyecto.mv_acc_mes_pais      OWNER TO etl_writer;
-ALTER MATERIALIZED VIEW proyecto.mv_acc_dia_pais      OWNER TO etl_writer;
-ALTER MATERIALIZED VIEW proyecto.mv_acc_hora_pais     OWNER TO etl_writer;
-ALTER MATERIALIZED VIEW proyecto.mv_acc_tipo_pais     OWNER TO etl_writer;
-ALTER MATERIALIZED VIEW proyecto.mv_acc_region_pais   OWNER TO etl_writer;
-ALTER MATERIALIZED VIEW proyecto.mv_acc_clima_lluvia  OWNER TO etl_writer;
-ALTER MATERIALIZED VIEW proyecto.mv_acc_clima_estado  OWNER TO etl_writer;
+ALTER MATERIALIZED VIEW proyecto.mv_acc_anio_pais     OWNER TO :"etl_role";
+ALTER MATERIALIZED VIEW proyecto.mv_acc_mes_pais      OWNER TO :"etl_role";
+ALTER MATERIALIZED VIEW proyecto.mv_acc_dia_pais      OWNER TO :"etl_role";
+ALTER MATERIALIZED VIEW proyecto.mv_acc_hora_pais     OWNER TO :"etl_role";
+ALTER MATERIALIZED VIEW proyecto.mv_acc_tipo_pais     OWNER TO :"etl_role";
+ALTER MATERIALIZED VIEW proyecto.mv_acc_region_pais   OWNER TO :"etl_role";
+ALTER MATERIALIZED VIEW proyecto.mv_acc_clima_lluvia  OWNER TO :"etl_role";
+ALTER MATERIALIZED VIEW proyecto.mv_acc_clima_estado  OWNER TO :"etl_role";
 
 -- ============================================================
 -- REFRESCO TRAS CARGA ETL

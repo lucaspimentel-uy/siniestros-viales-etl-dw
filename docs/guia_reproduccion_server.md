@@ -115,13 +115,15 @@ nombres y contraseñas que local) hay que recolectar:
       `etl_mongo`/`dashboard_user`/`dashboard_mongo` con las contraseñas de local,
       o cambiar las de los existentes).
 
-> **Estandarización de usuarios:** el objetivo es que server y local usen los
-> **mismos** nombres y contraseñas (tabla §0). Como en el server difieren, hay dos
-> caminos: (a) **crear** los usuarios estándar en el server (con `sql/02_roles.sql`
-> y `mongo/02_usuarios.js`, que ya los definen) y usarlos; o (b) si no se pueden
-> crear, poner en `config/.env.server` los **nombres/contraseñas reales del server**.
-> La opción (a) mantiene los scripts idénticos. Confirmar cuál aplica al recolectar
-> los datos de arriba.
+> **Estandarización de usuarios (DECISIÓN tomada):**
+> - **PostgreSQL → opción (a): crear los usuarios de local en el server.** Con el
+>   superusuario `grp04` se corre `sql/02_roles.sql` (ver §14), que crea
+>   `etl_user`/`dashboard_user` + roles `etl_writer`/`lector`/`admin_siniestros` con
+>   las **mismas contraseñas que local**. Así `config/.env.server` (PG) es idéntico
+>   a `config/.env.local` salvo host/puerto/BD.
+> - **MongoDB → no se puede alinear**: el cluster no permite crear usuarios con las
+>   credenciales disponibles, así que Mongo usa el usuario institucional `grp04`
+>   sobre `grp04db`. Esa es la única divergencia real de credenciales.
 
 ---
 
@@ -394,6 +396,74 @@ En la 2ª corrida el log del ETL muestra `0 nuevos / N modificados` por país.
 | OOM al cargar Brasil | 8,4 M filas en memoria | usar `main_por_pais.py`; si persiste, bajar `chunk_size` a 100000 |
 | `must be owner of materialized view` al refrescar | matview de otro dueño | `sql/vistas_dashboard.sql` ya las hace `OWNER TO etl_writer` (reaplicarlo) |
 | `null value in column "clave_natural"` | esquema viejo o transform desactualizado | recrear esquema (§4 Opción B) con `sql/init.sql` actual |
+
+---
+
+## 14. Runbook — desplegar el modelo nuevo en el server UTEC (`grp04db`)
+
+> Contexto: BD única `grp04db`, host `10.200.245.40`, PG `:15435`, Mongo `:27024`,
+> esquema `proyecto`. **Decisiones del equipo:**
+> 1. **Alinear usuarios PG a los de local** — con el superusuario `grp04` se corre
+>    `sql/02_roles.sql`, que crea los MISMOS roles/usuarios que local
+>    (`etl_user`/`dashboard_user` + roles `etl_writer`/`lector`/`admin_siniestros`).
+>    Así `config/.env.server` (PG) queda idéntico a local salvo host/puerto/BD.
+> 2. **Recrear el esquema + recargar** (la BD tenía el modelo viejo sin `clave_natural`).
+> 3. **MongoDB sigue con `grp04`** (no se pueden crear usuarios en el cluster).
+>
+> Todo desde la **terminal de JupyterNotebook**.
+
+**Credenciales del superusuario** (no se versionan; sacalas de tus notas):
+```bash
+cd /app && export APP_ENV=server
+export PGPASSWORD='<clave de grp04>'      # superusuario PG del server (grp04)
+PSQL="psql -h 10.200.245.40 -p 15435 -U grp04 -d grp04db -v ON_ERROR_STOP=1"
+```
+
+**Paso 0 — (recomendado) backup del esquema viejo antes de dropear:**
+```bash
+pg_dump -h 10.200.245.40 -p 15435 -U grp04 -d grp04db -n proyecto \
+  -f /app/backup_proyecto_viejo_$(date +%Y%m%d).sql
+```
+
+**Paso 1 — verificar conexión** (ver snippet de §"Verificá la conexión").
+
+**Paso 2 — recrear esquema + usuarios/roles de local + matviews (como `grp04`):**
+```bash
+$PSQL -c "DROP SCHEMA IF EXISTS proyecto CASCADE;"
+$PSQL -f sql/init.sql                          # esquema + clave_natural + UNIQUE
+$PSQL -v dbname=grp04db -f sql/02_roles.sql    # crea etl_user/dashboard_user + roles (claves de local) y GRANTs
+$PSQL -f sql/ddl_indicador_who.sql             # tabla WHO
+$PSQL -f sql/vistas_dashboard.sql              # matviews (owner etl_writer — ya creado por 02_roles)
+unset PGPASSWORD
+```
+> Si `02_roles.sql` aborta en el bloque `replicator` (requiere superusuario real y
+> NO se usa en el server), comentá ese bloque y re-corré; el resto es idempotente.
+> Como creamos los roles de local, `vistas_dashboard.sql` corre con sus defaults
+> (`etl_writer`/`lector`) — sin `-v`.
+
+**Paso 3 — deps Python** (si falta; `pyproj>=3.7` en Py3.13, §6) y **datos crudos** en `/app/data/raw/` (§5).
+
+**Paso 4 — carga full idempotente** (como `etl_user`, vía `.env.server`):
+```bash
+export APP_ENV=server
+python etl/main_por_pais.py --rebuild   # TRUNCATE (vacío) + drop colección Mongo + carga + refresh matviews
+```
+~75 min (Brasil en chunks). El ETL conecta con `etl_user` (no `grp04`).
+
+**Paso 5 — enriquecimiento y post-carga** (§8): WHO, geocodificación España, clima.
+
+**Paso 6 — verificación** (§11): conteos por país + idempotencia (correr
+`python etl/main_por_pais.py` SIN `--rebuild` y comprobar que los conteos NO crecen).
+
+**Notas/Fallbacks del server:**
+- Mongo: `--rebuild` dropea `grp04db.accidentes` (`grp04` es su dueño → OK) y recrea
+  el índice único `clave_natural`. Si por permisos `etl_user` no pudiera `TRUNCATE`
+  en PG, usar el camino sin `--rebuild` (el esquema recién creado está vacío) y
+  dropear la colección Mongo una vez: `mongosh "<MONGO_URI>" --eval "db.accidentes.drop()"`.
+- `test_idempotencia` (Mongo) usa `authSource=admin`; en el server (`grp04` solo en
+  `grp04db`) ese test fallará/omitirá — esperado.
+- El dashboard del server lee como `dashboard_user` (rol `lector`) las matviews que
+  el ETL refresca automáticamente.
 
 ---
 
