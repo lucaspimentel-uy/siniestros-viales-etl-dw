@@ -252,13 +252,18 @@ condicional opcional del peor `% Fatal` (Resumen/Comparativa/Geográfica). Degra
 | `8a26273` | `feat(dashboard)`: refinar sistema de diseño (hero/navbar/footer/tarjetas). |
 | `131c7cf` | `feat(dashboard)`: tarjetas KPI con icono + tablas es-UY (`tabla()`). |
 | `6906d27` | `fix(dashboard)`: no pasar `height=None` a `st.dataframe` en `tabla()`. |
+| `4fd91bf` | `fix(dashboard)`: estado vacío robusto en página WHO/Alcohol. |
+| `685c512` | `fix(dashboard)`: eliminar título "undefined" en figuras Plotly sin título. |
 
-### 11.6 Verificación
+### 11.6 Verificación — Fase 1 cerrada ✅
 - `ruff check dashboard/` → **limpio**.
 - `charts.py` y la lógica de `tabla()` (Styler) → **probadas en aislamiento** (sin DB).
-- **AppTest** (host, navbar monkeypatcheado): tras el fix de `height`, el resultado quedó
-  **idéntico al baseline** (mismas páginas OK; los fallos restantes son por **matviews
-  vacías durante una carga ETL en curso**, no por el código). El chequeo detectó la regresión
-  de `height=None` antes de cerrar.
-- **Pendiente (gated por la carga ETL):** AppTest 10/10 con matviews refrescadas, render real
-  en `:8501` (rebuild cacheado del contenedor) y verificación del total exacto **9.266.912**.
+- **AppTest 11/11** (host, `tests/apptest_dashboard.py`, navbar monkeypatcheado) contra PG con
+  matviews refrescadas (total 9.266.565: BR 8.371.800 · ES 670.418 · UY 224.347).
+- **Render real `:8501`** (Playwright, rebuild cacheado del contenedor): navbar + hero +
+  tarjetas KPI con icono/delta/es-UY + charts Plotly con paleta por país; sin errores.
+- **Bugs detectados y corregidos durante la verificación:** (1) `height=None` en `tabla()`
+  (AppTest); (2) `st.columns(0)` en WHO con `indicador_who` vacío → guard de estado vacío;
+  (3) título "undefined" en figuras Plotly sin título (render real).
+- Nota: el total local quedó en 9.266.565 (UY −347) porque la carga ETL se cortó; el server
+  tiene el set completo (9.266.912).
