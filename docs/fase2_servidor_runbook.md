@@ -107,17 +107,20 @@ APP_ENV=server python tests/apptest_dashboard.py  # 11/11 paginas sin excepcion
 
 ---
 
-## 6. Trade-offs de la convergencia (DECIDIR)
+## 6. Trade-offs de la convergencia
 
-Igualar a local implica **reemplazar** contenido propio del server. Avisar antes:
-
-- **Página MongoDB:** local trae la página Q9 (geoespacial + agregaciones). El server pierde
-  sus **7 pipelines P1–P7** en tabs (más completos para la rúbrica NoSQL). → ¿Mantener las
-  P1–P7 del server portándolas al nuevo diseño, o adoptar la de local tal cual?
+- **Página MongoDB — RESUELTO:** se **portaron las 7 pipelines P1–P7 del server al diseño
+  nuevo** dentro del `app.py` único (`st.tabs` + `charts`/`tabla` + paleta CB-safe + KPI con
+  icono + `mongo_agg` cacheado). P7 conserva además el mapa pydeck de la antigua página Q9 y
+  degrada con aviso si falta el índice 2dsphere. No se pierde nada de la rúbrica NoSQL.
 - **Secciones:** el server pierde "Perfil de Víctimas" e "Índice de Alcoholemia" (su versión
   con `select_slider`), reemplazadas por las de local (Gravedad, Tipos, WHO/Alcohol, Calidad,
-  COVID-19 como página propia).
+  COVID-19 como página propia). La WHO de local usa `indicador_who` con `indicador_cod`/`sexo`/
+  `valor` (ver pre-requisito §1.b).
 - **Paleta:** pasa a la CB-safe de `constants.py` (paridad con local).
+
+> Con esto, **el `app.py` es idéntico en local y server**: copiás tu `app.py` local (+ los 3
+> módulos) al server y queda todo. Verificado en local: AppTest 11/11 + render real.
 
 ---
 
