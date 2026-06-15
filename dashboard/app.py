@@ -1121,182 +1121,310 @@ elif pagina == "🗄️ Consulta MongoDB":
     import pydeck as pdk
 
     header("🗄️ Consulta NoSQL — MongoDB",
-           "Q9 — distribución geoespacial en áreas metropolitanas (índice 2dsphere sobre ubicacion.coordenadas)")
-    st.caption("Capa documental: espejo de los 9.266.912 registros con coordenadas GeoJSON Point "
-               "en orden obligatorio [longitud, latitud].")
+           "Aggregation Framework: 7 pipelines (P1–P7) sobre la colección accidentes (Q1–Q9)")
 
     try:
         db  = get_mongo()[MONGO_DB]
         col = db["accidentes"]
+        total_mongo = col.estimated_document_count()
 
-        # ── Usabilidad REAL del índice 2dsphere ────────────────────────────
-        # En este entorno el índice figura en getIndexes() pero el planner no lo
-        # usa (ver changelog §Q9). Se prueba con un $near acotado en lugar de
-        # confiar en el catálogo: así no se muestra "Activo" falsamente ni se
-        # lanza un count completo (collscan de 9,26 M) sobre un índice inservible.
-        try:
-            list(col.find({"ubicacion.coordenadas": {"$near": {
-                "$geometry": {"type": "Point", "coordinates": [-56.1882, -34.9011]},
-                "$maxDistance": 100}}}).limit(1))
-            geo_usable = True
-        except Exception:
-            geo_usable = False
+        k1, k2 = st.columns([1, 3], gap="medium")
+        kpi(k1, "Documentos (NoSQL)", fmt_int(total_mongo), icon="🗄️")
+        with k2:
+            st.info("Cada pestaña ejecuta un pipeline distinto del **aggregation framework** "
+                    "(MongoDB, Inc., 2024); las operaciones se resuelven en el motor documental "
+                    "(sin extraer datos al cliente). Resultados cacheados (TTL 1 h).")
 
-        # ── Cobertura por país en una sola agregación (evita 6 collscans) ──
-        cov_res = mongo_agg("accidentes", [
-            {"$group": {"_id": "$pais", "tot": {"$sum": 1},
-                        "cg": {"$sum": {"$cond": [
-                            {"$eq": [{"$type": "$ubicacion.coordenadas"}, "object"]}, 1, 0]}}}}
+        tabs = st.tabs([
+            "P1 · Volumen", "P2 · Tipos (Q7)", "P3 · Evolución (Q1+Q5)",
+            "P4 · Horarios (Q3+Q4)", "P5 · Regiones (Q6)", "P6 · Severidad (Q2+Q7)",
+            "P7 · Geoespacial (Q9)",
         ])
-        cov_df = pd.DataFrame([{"País": r["_id"], "Documentos": r["tot"],
-                               "Con coords": r["cg"]} for r in cov_res])
-        total_mongo = int(cov_df["Documentos"].sum())
-        con_coords  = int(cov_df["Con coords"].sum())
 
-        k1, k2, k3 = st.columns(3)
-        with k1.container(border=True):
-            st.metric("Documentos (NoSQL)", fmt_int(total_mongo))
-        with k2.container(border=True):
-            st.metric("Con coordenadas GeoJSON", fmt_int(con_coords),
-                      fmt_pct(con_coords / total_mongo * 100, 1) + " del total")
-        with k3.container(border=True):
-            st.metric("Índice 2dsphere", "Operativo ✅" if geo_usable else "No utilizable ⚠️")
-        st.warning(NOTA_GEO)
-        if not geo_usable:
-            st.warning("El índice **2dsphere** existe en el catálogo pero el planificador no lo "
-                       "utiliza en este entorno: `$geoWithin` opera por *collection scan* (resultados "
-                       "correctos, sólo más lento) y `$geoNear`/`$near` no está disponible. "
-                       "Detalle en el changelog del dashboard (§Q9).")
-        st.divider()
+        # ── P1 — Volumen por país ($group + $sort) ─────────────────────────
+        with tabs[0]:
+            st.subheader("Distribución de documentos por país")
+            st.caption("Operadores: `$group` + `$sort`")
+            p1 = [{"$group": {"_id": "$pais", "total": {"$sum": 1}}}, {"$sort": {"total": -1}}]
+            res = mongo_agg("accidentes", p1)
+            d = pd.DataFrame([{"pais": r["_id"], "total": r["total"]} for r in res])
+            if not d.empty:
+                d["pct"] = (d["total"] / d["total"].sum() * 100).round(2)
+                st.plotly_chart(charts.barras(d.set_index("pais")["pct"], height=320,
+                                x_title="País", y_title="% de documentos"), use_container_width=True)
+                tabla(d.rename(columns={"pais": "País", "total": "Documentos", "pct": "%"}))
+            with st.expander("Ver pipeline"):
+                st.json(p1)
 
-        # ── Q9 · consulta geoespacial $geoWithin sobre área metropolitana ──
-        st.subheader("📍 Siniestros en un radio · `$geoWithin` / `$centerSphere`")
-        METROS = {
-            "Montevideo (UY)": (-34.9011, -56.1882),
-            "São Paulo (BR)":  (-23.5505, -46.6333),
-            "Madrid (ES)":     ( 40.4168,  -3.7038),
-        }
-        cc1, cc2 = st.columns(2)
-        with cc1:
-            metro = st.selectbox("Área metropolitana", list(METROS.keys()))
-        with cc2:
-            radio_km = st.slider("Radio (km)", 1, 25, 5)
-        lat0, lon0 = METROS[metro]
-        center = [lon0, lat0]   # GeoJSON [lng, lat]
-        geo_filter = {"ubicacion.coordenadas":
-                      {"$geoWithin": {"$centerSphere": [center, radio_km / 6378.1]}}}
-
-        st.code(
-            'db.accidentes.find({\n'
-            '  "ubicacion.coordenadas": {\n'
-            f'    "$geoWithin": {{ "$centerSphere": [[{lon0}, {lat0}], {radio_km}/6378.1] }}\n'
-            '  }\n})', language="javascript")
-
-        with st.spinner(f"Buscando siniestros a ≤{radio_km} km de {metro}…"):
-            campos = {"ubicacion.coordenadas": 1, "gravedad": 1, "fecha": 1, "_id": 0}
-            docs = list(col.find(geo_filter, campos).limit(5000))
-            # Conteo exacto sólo con índice (sin él, un count completo escanea 9,26 M).
-            n_exacto = col.count_documents(geo_filter) if geo_usable else None
-
-        if n_exacto is not None:
-            st.success(f"**{fmt_int(n_exacto)}** siniestros dentro de {radio_km} km de {metro} "
-                       f"(hasta {fmt_int(len(docs))} dibujados en el mapa).")
-        else:
-            st.info(f"Muestra de **{fmt_int(len(docs))}** siniestros dentro del radio "
-                    f"(conteo exacto omitido sin índice 2dsphere).")
-
-        filas = []
-        for d in docs:
-            c = ((d.get("ubicacion") or {}).get("coordenadas") or {}).get("coordinates")
-            if c and len(c) == 2:
-                g = d.get("gravedad") or "s/d"
-                fe = d.get("fecha")
-                filas.append({"lon": c[0], "lat": c[1], "gravedad": g,
-                              "grav_lbl": etiqueta_sev(g) if g != "s/d" else "Sin dato",
-                              "fecha": str(fe)[:10] if fe is not None else "s/d"})
-        if filas:
-            dfm = pd.DataFrame(filas)
-            COLOR_MAP = {g: color_sev_rgb(g, 200) for g in GRAVEDADES}
-            dfm["color"] = dfm["gravedad"].apply(lambda g: COLOR_MAP.get(g, [46,117,182]))
-            st.pydeck_chart(pdk.Deck(
-                layers=[pdk.Layer("ScatterplotLayer", data=dfm,
-                    get_position="[lon, lat]", get_color="color",
-                    get_radius=80, pickable=True, opacity=0.7)],
-                initial_view_state=pdk.ViewState(latitude=lat0, longitude=lon0, zoom=11, pitch=0),
-                tooltip={"text": "Gravedad: {grav_lbl}\nFecha: {fecha}"}, map_style="road"))
-            leyenda_severidad(sin_dato=True)
-        elif metro.startswith("Madrid"):
-            st.info("**Madrid (ES):** España no tiene coordenadas a nivel de evento "
-                    "(ubicación derivada de centroides de provincia) → 0 puntos geoespaciales.")
-        else:
-            st.info("Sin coordenadas en el radio: ampliá el radio o probá otra área.")
-
-        # ── $geoNear (cercanía) — requiere índice 2dsphere utilizable ──────
-        if geo_usable:
-            st.divider()
-            st.subheader("🎯 Siniestros más cercanos al centro · `$geoNear`")
-            near_pipe = [
-                # MongoDB 6 removió el parámetro 'limit' interno de $geoNear:
-                # se usa una etapa $limit posterior.
-                {"$geoNear": {"near": {"type": "Point", "coordinates": center},
-                              "distanceField": "dist_m", "spherical": True,
-                              "maxDistance": radio_km * 1000}},
-                {"$limit": 10},
-                {"$project": {"_id": 0, "fecha": 1, "gravedad": 1, "tipo_accidente": 1,
-                              "dist_m": {"$round": ["$dist_m", 0]}}},
+        # ── P2 — Tipos (Q7): $match + $group + $sort + $limit ──────────────
+        with tabs[1]:
+            st.subheader("% por tipo de siniestro y país (Q7)")
+            st.caption("Operadores: `$match` + `$group` + `$sort` + `$limit`")
+            p2 = [
+                {"$match": {"tipo_accidente": {"$nin": [None, "Sin datos"]}}},
+                {"$group": {"_id": {"pais": "$pais", "tipo": "$tipo_accidente"}, "total": {"$sum": 1}}},
+                {"$sort": {"total": -1}}, {"$limit": 100},
             ]
+            res = mongo_agg("accidentes", p2)
+            d = pd.DataFrame([{"pais": r["_id"]["pais"], "tipo": r["_id"]["tipo"],
+                              "total": r["total"]} for r in res])
+            if not d.empty:
+                pais_p2 = st.selectbox("País", sorted(d["pais"].dropna().unique()), key="mp2_pais")
+                dd = d[d["pais"] == pais_p2].head(10).copy()
+                dd["pct"] = (dd["total"] / dd["total"].sum() * 100).round(2)
+                st.plotly_chart(charts.barras(
+                    dd.set_index("tipo")["pct"].sort_values(), color=charts.PRIMARY,
+                    horizontal=True, height=400, x_title="Tipo", y_title="% del país"),
+                    use_container_width=True)
+                tabla(dd[["tipo", "total", "pct"]].rename(columns={
+                    "tipo": "Tipo", "total": "Total", "pct": "% del país"}))
+            with st.expander("Ver pipeline"):
+                st.json(p2)
+
+        # ── P3 — Evolución (Q1+Q5): $setWindowFields + $shift (LAG) ────────
+        with tabs[2]:
+            st.subheader("Evolución anual y variación interanual (Q1 + Q5)")
+            st.caption("Operadores: `$project` + `$group` + `$setWindowFields` + `$shift` + `$cond`")
+            p3 = [
+                {"$match": {"fecha": {"$ne": None}}},
+                {"$project": {"anio": {"$year": "$fecha"}, "pais": 1}},
+                {"$match": {"anio": {"$gte": 2018, "$lte": 2025}}},
+                {"$group": {"_id": {"anio": "$anio", "pais": "$pais"}, "total": {"$sum": 1}}},
+                {"$setWindowFields": {"partitionBy": "$_id.pais", "sortBy": {"_id.anio": 1},
+                    "output": {"prev": {"$shift": {"output": "$total", "by": -1}}}}},
+                {"$project": {"_id": 0, "anio": "$_id.anio", "pais": "$_id.pais", "total": 1,
+                    "variacion_pct": {"$cond": [
+                        {"$or": [{"$eq": ["$prev", None]}, {"$eq": ["$prev", 0]}]}, None,
+                        {"$round": [{"$multiply": [{"$divide": [
+                            {"$subtract": ["$total", "$prev"]}, "$prev"]}, 100]}, 2]}]}}},
+                {"$sort": {"pais": 1, "anio": 1}},
+            ]
+            res = mongo_agg("accidentes", p3)
+            d = pd.DataFrame(res)
+            if not d.empty:
+                c1, c2 = st.columns(2)
+                with c1:
+                    st.markdown("**Total anual por país**")
+                    st.plotly_chart(charts.lineas(
+                        d.pivot(index="anio", columns="pais", values="total").fillna(0),
+                        height=340, x_title="Año", y_title="Documentos",
+                        xaxis=dict(tickmode="linear", dtick=1)), use_container_width=True)
+                with c2:
+                    st.markdown("**Variación interanual (%)**")
+                    st.plotly_chart(charts.barras(
+                        d.pivot(index="anio", columns="pais", values="variacion_pct").fillna(0),
+                        height=340, x_title="Año", y_title="Variación %"), use_container_width=True)
+                tabla(d.rename(columns={"anio": "Año", "pais": "País", "total": "Total",
+                                        "variacion_pct": "Variación %"}))
+            st.caption("Equivalente a `LAG() OVER (PARTITION BY pais ORDER BY anio)` (MongoDB ≥ 5.0).")
+            with st.expander("Ver pipeline ($setWindowFields)"):
+                st.json(p3)
+
+        # ── P4 — Horarios (Q3+Q4): $switch + $dayOfWeek ────────────────────
+        with tabs[3]:
+            st.subheader("Franja horaria por tipo de día (Q3 + Q4)")
+            st.caption("Operadores: `$addFields` + `$substr` + `$dayOfWeek` + `$switch` + `$cond`")
+            pais_p4 = st.selectbox("País", PAISES, key="mp4_pais")
+            p4 = [
+                {"$match": {"pais": pais_p4, "hora": {"$ne": None, "$regex": r"^\d{1,2}"},
+                            "fecha": {"$ne": None}}},
+                {"$addFields": {"hora_int": {"$toInt": {"$substr": ["$hora", 0, 2]}},
+                                "dow": {"$dayOfWeek": "$fecha"}}},
+                {"$addFields": {
+                    "franja": {"$switch": {"branches": [
+                        {"case": {"$lt": ["$hora_int", 6]},  "then": "Madrugada (00-06)"},
+                        {"case": {"$lt": ["$hora_int", 12]}, "then": "Mañana (06-12)"},
+                        {"case": {"$lt": ["$hora_int", 18]}, "then": "Tarde (12-18)"},
+                        {"case": {"$lte": ["$hora_int", 23]}, "then": "Noche (18-24)"}],
+                        "default": "Desconocido"}},
+                    "tipo_dia": {"$cond": [{"$in": ["$dow", [1, 7]]}, "Fin de semana", "Laborable"]}}},
+                {"$group": {"_id": {"franja": "$franja", "tipo_dia": "$tipo_dia"}, "total": {"$sum": 1}}},
+                {"$sort": {"_id.franja": 1}},
+            ]
+            res = mongo_agg("accidentes", p4)
+            d = pd.DataFrame([{"franja": r["_id"]["franja"], "tipo_dia": r["_id"]["tipo_dia"],
+                              "total": r["total"]} for r in res])
+            if not d.empty:
+                piv = d.pivot(index="franja", columns="tipo_dia", values="total").fillna(0)
+                st.plotly_chart(charts.barras(piv, height=360, x_title="Franja horaria",
+                                y_title="Siniestros"), use_container_width=True)
+                tabla(d.rename(columns={"franja": "Franja", "tipo_dia": "Tipo de día",
+                                        "total": "Total"}))
+            with st.expander("Ver pipeline ($switch + operadores de fecha)"):
+                st.json(p4)
+
+        # ── P5 — Regiones (Q6): $facet con sub-pipelines paralelos ─────────
+        with tabs[4]:
+            st.subheader("TOP 10 regiones por volumen y % fatal (Q6)")
+            st.caption("Operadores: `$match` + `$facet` + `$group` + `$cond` + `$map` + `$arrayElemAt`")
+            pais_p5 = st.selectbox("País", PAISES, key="mp5_pais")
+            p5 = [
+                {"$match": {"pais": pais_p5, "ubicacion.region": {"$ne": None}}},
+                {"$facet": {
+                    "regiones": [
+                        {"$group": {"_id": "$ubicacion.region", "total": {"$sum": 1},
+                            "fatales": {"$sum": {"$cond": [{"$eq": ["$gravedad", "fatal"]}, 1, 0]}}}},
+                        {"$sort": {"total": -1}}, {"$limit": 10}],
+                    "total_pais": [{"$count": "n"}]}},
+                {"$project": {"resultado": {"$map": {"input": "$regiones", "as": "r", "in": {
+                    "region": "$$r._id", "total": "$$r.total", "fatales": "$$r.fatales",
+                    "pct_nacional": {"$round": [{"$multiply": [{"$divide": ["$$r.total",
+                        {"$arrayElemAt": ["$total_pais.n", 0]}]}, 100]}, 2]},
+                    "pct_fatal": {"$round": [{"$multiply": [{"$divide": ["$$r.fatales",
+                        "$$r.total"]}, 100]}, 2]}}}}}},
+            ]
+            res = mongo_agg("accidentes", p5)
+            if res and res[0].get("resultado"):
+                d = pd.DataFrame(res[0]["resultado"])
+                c1, c2 = st.columns(2)
+                with c1:
+                    st.markdown("**% sobre total nacional**")
+                    st.plotly_chart(charts.barras(
+                        d.set_index("region")["pct_nacional"].sort_values(), color=charts.PRIMARY,
+                        horizontal=True, height=400, x_title="Región", y_title="% nacional"),
+                        use_container_width=True)
+                with c2:
+                    st.markdown("**% fatal por región**")
+                    st.plotly_chart(charts.barras(
+                        d.set_index("region")["pct_fatal"].sort_values(),
+                        color=COLOR_SEVERIDAD["fatal"], horizontal=True, height=400,
+                        x_title="Región", y_title="% fatal"), use_container_width=True)
+                tabla(d.rename(columns={"region": "Región", "total": "Total", "fatales": "Fatales",
+                    "pct_nacional": "% nacional", "pct_fatal": "% Fatal"}),
+                    resaltar="max", col_resaltada="% Fatal")
+            st.caption("`$facet` ejecuta sub-pipelines en paralelo en una sola lectura de la colección.")
+            with st.expander("Ver pipeline ($facet)"):
+                st.json(p5)
+
+        # ── P6 — Severidad por tipo (Q2+Q7): $cond ─────────────────────────
+        with tabs[5]:
+            st.subheader("Severidad por tipo de siniestro (Q2 + Q7)")
+            st.caption("Operadores: `$match` + `$group` + `$cond` + `$project` + `$round`")
+            p6 = [
+                {"$match": {"tipo_accidente": {"$nin": [None, "Sin datos"]}, "gravedad": {"$ne": None}}},
+                {"$group": {"_id": {"pais": "$pais", "tipo": "$tipo_accidente"}, "total": {"$sum": 1},
+                    "fatales": {"$sum": {"$cond": [{"$eq": ["$gravedad", "fatal"]}, 1, 0]}},
+                    "graves": {"$sum": {"$cond": [{"$eq": ["$gravedad", "grave"]}, 1, 0]}}}},
+                {"$match": {"total": {"$gte": 100}}},
+                {"$project": {"_id": 0, "pais": "$_id.pais", "tipo": "$_id.tipo", "total": 1,
+                    "pct_fatal": {"$round": [{"$multiply": [{"$divide": ["$fatales", "$total"]}, 100]}, 2]},
+                    "pct_grave": {"$round": [{"$multiply": [{"$divide": ["$graves", "$total"]}, 100]}, 2]}}},
+                {"$sort": {"pais": 1, "pct_fatal": -1}}, {"$limit": 50},
+            ]
+            res = mongo_agg("accidentes", p6)
+            d = pd.DataFrame(res)
+            if not d.empty:
+                pais_p6 = st.selectbox("País", sorted(d["pais"].unique()), key="mp6_pais")
+                dd = d[d["pais"] == pais_p6].head(10)
+                piv = dd.set_index("tipo")[["pct_fatal", "pct_grave"]].rename(
+                    columns={"pct_fatal": "% Fatal", "pct_grave": "% Grave"})
+                st.plotly_chart(charts.barras(
+                    piv, color=[COLOR_SEVERIDAD["fatal"], COLOR_SEVERIDAD["grave"]],
+                    horizontal=True, height=420, x_title="Tipo", y_title="%"),
+                    use_container_width=True)
+                tabla(dd.rename(columns={"pais": "País", "tipo": "Tipo", "total": "Total",
+                    "pct_fatal": "% Fatal", "pct_grave": "% Grave"}))
+            with st.expander("Ver pipeline ($cond para conteos condicionales)"):
+                st.json(p6)
+
+        # ── P7 — Geoespacial (Q9): $geoNear + anillos + mapa ───────────────
+        with tabs[6]:
+            st.subheader("Distribución geoespacial cerca de capital (Q9)")
+            st.caption("Operadores: `$geoNear` (índice 2dsphere) + `$group` + `$switch`")
+            CIUDADES = {
+                "Montevideo (UY)": (-56.1645, -34.9011),
+                "São Paulo (BR)":  (-46.6333, -23.5505),
+                "Madrid (ES)":     ( -3.7038,  40.4168),
+            }
+            cc1, cc2 = st.columns(2)
+            with cc1:
+                ciudad = st.selectbox("Ciudad de referencia", list(CIUDADES.keys()), key="mp7_city")
+            with cc2:
+                radio_km = st.slider("Radio máximo (km)", 5, 50, 20, 5, key="mp7_radio")
+            lon0, lat0 = CIUDADES[ciudad]
+            p7 = [
+                {"$geoNear": {"near": {"type": "Point", "coordinates": [lon0, lat0]},
+                    "distanceField": "dist_m", "maxDistance": radio_km * 1000, "spherical": True}},
+                {"$group": {"_id": {"$switch": {"branches": [
+                    {"case": {"$lt": ["$dist_m", 5000]},  "then": "0-5 km"},
+                    {"case": {"$lt": ["$dist_m", 10000]}, "then": "5-10 km"},
+                    {"case": {"$lt": ["$dist_m", 20000]}, "then": "10-20 km"}],
+                    "default": "20+ km"}},
+                    "total": {"$sum": 1},
+                    "fatales": {"$sum": {"$cond": [{"$eq": ["$gravedad", "fatal"]}, 1, 0]}}}},
+                {"$sort": {"_id": 1}},
+            ]
+            st.code(
+                'db.accidentes.aggregate([{ "$geoNear": {\n'
+                f'  "near": {{ "type": "Point", "coordinates": [{lon0}, {lat0}] }},\n'
+                f'  "distanceField": "dist_m", "maxDistance": {radio_km * 1000}, "spherical": true\n'
+                '}}, ... ])', language="javascript")
             try:
-                with st.spinner("Ejecutando $geoNear…"):
-                    cercanos = list(col.aggregate(near_pipe))
-                if cercanos:
-                    tabla(pd.DataFrame(cercanos).rename(columns={
-                        "fecha": "Fecha", "gravedad": "Gravedad",
-                        "tipo_accidente": "Tipo", "dist_m": "Distancia (m)"}))
-                    st.caption("`$geoNear` ordena por distancia y **requiere** el índice 2dsphere.")
+                with st.spinner(f"Ejecutando $geoNear a ≤{radio_km} km de {ciudad}…"):
+                    res = list(col.aggregate(p7))
+                if res:
+                    d = pd.DataFrame([{"rango": r["_id"], "total": r["total"],
+                        "fatales": r["fatales"]} for r in res])
+                    d["pct_fatal"] = (d["fatales"] / d["total"] * 100).round(2)
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        st.markdown(f"**Siniestros por anillo · {ciudad}**")
+                        st.plotly_chart(charts.barras(d.set_index("rango")["total"],
+                            color=charts.PRIMARY, height=320, x_title="Anillo", y_title="Siniestros"),
+                            use_container_width=True)
+                    with c2:
+                        st.markdown("**% fatal por anillo**")
+                        st.plotly_chart(charts.barras(d.set_index("rango")["pct_fatal"],
+                            color=COLOR_SEVERIDAD["fatal"], height=320, x_title="Anillo",
+                            y_title="% fatal"), use_container_width=True)
+                    tabla(d.rename(columns={"rango": "Anillo", "total": "Total",
+                        "fatales": "Fatales", "pct_fatal": "% Fatal"}))
+
+                    # Mapa de puntos en el radio (preserva el mapa de la antigua página Q9)
+                    pts = list(col.aggregate([
+                        {"$geoNear": {"near": {"type": "Point", "coordinates": [lon0, lat0]},
+                            "distanceField": "dist_m", "maxDistance": radio_km * 1000,
+                            "spherical": True}},
+                        {"$limit": 4000},
+                        {"$project": {"_id": 0, "gravedad": 1, "fecha": 1,
+                            "coords": "$ubicacion.coordenadas.coordinates"}}]))
+                    filas = [{"lon": p["coords"][0], "lat": p["coords"][1],
+                              "gravedad": p.get("gravedad") or "s/d",
+                              "grav_lbl": etiqueta_sev(p["gravedad"]) if p.get("gravedad") else "Sin dato",
+                              "fecha": str(p.get("fecha"))[:10]}
+                             for p in pts if p.get("coords") and len(p["coords"]) == 2]
+                    if filas:
+                        dfm = pd.DataFrame(filas)
+                        cmap = {g: color_sev_rgb(g, 200) for g in GRAVEDADES}
+                        dfm["color"] = dfm["gravedad"].apply(lambda g: cmap.get(g, [46, 117, 182]))
+                        st.pydeck_chart(pdk.Deck(
+                            layers=[pdk.Layer("ScatterplotLayer", data=dfm,
+                                get_position="[lon, lat]", get_color="color",
+                                get_radius=80, pickable=True, opacity=0.7)],
+                            initial_view_state=pdk.ViewState(latitude=lat0, longitude=lon0,
+                                zoom=10, pitch=0),
+                            tooltip={"text": "Gravedad: {grav_lbl}\nFecha: {fecha}"},
+                            map_style="road"))
+                        leyenda_severidad(sin_dato=True)
                 else:
-                    st.info("Sin siniestros dentro del radio para `$geoNear`.")
+                    st.warning("Sin resultados en el radio. Verificá el índice 2dsphere.")
             except Exception as ge:
-                st.warning("`$geoNear` no disponible en esta colección "
-                           f"({type(ge).__name__}). La consulta `$geoWithin` de arriba sí opera.")
+                st.warning("`$geoNear` no disponible: falta el índice **2dsphere**. Crear con "
+                           "`db.accidentes.createIndex({'ubicacion.coordenadas': '2dsphere'})`. "
+                           "El resto de los pipelines (P1–P6) operan igual.")
+                st.caption(f"Detalle: {type(ge).__name__}")
+            st.caption("`$geoNear` calcula distancias esféricas reales (equivalente SQL: PostGIS).")
+            with st.expander("Ver pipeline ($geoNear + 2dsphere)"):
+                st.json(p7)
 
-        # ── Distribución de gravedad — agregación NoSQL nativa ─────────────
         st.divider()
-        st.subheader("Distribución de gravedad por país · `$group`")
-        res_grav = mongo_agg("accidentes", [
-            {"$match": {"gravedad": {"$ne": None}}},
-            {"$group": {"_id": {"pais": "$pais", "gravedad": "$gravedad"}, "total": {"$sum": 1}}},
-        ])
-        if res_grav:
-            df_g = pd.DataFrame([{"pais": r["_id"]["pais"], "gravedad": r["_id"]["gravedad"],
-                                  "total": r["total"]} for r in res_grav])
-            pais_m = st.selectbox("País", PAISES, key="pais_sel")
-            df_gf = df_g[df_g["pais"] == pais_m].copy()
-            df_gf["pct"] = (df_gf["total"] / df_gf["total"].sum() * 100).round(2)
-            orden = [g for g in GRAVEDADES if g in set(df_gf["gravedad"])]
-            df_gf = df_gf.set_index("gravedad").reindex(orden).reset_index()
-            import plotly.graph_objects as go_m
-            fig_gm = go_m.Figure(go_m.Bar(
-                x=[etiqueta_sev(g) for g in df_gf["gravedad"]], y=df_gf["pct"],
-                marker_color=colores_sev(df_gf["gravedad"]),
-                customdata=df_gf["total"],
-                hovertemplate="%{x}<br>%{y:.2f}% · n=%{customdata:,}<extra></extra>"))
-            estilo(fig_gm, xaxis_title="", yaxis_title="% de siniestros del país", height=340)
-            st.plotly_chart(fig_gm, use_container_width=True)
-
-        # ── Cobertura geoespacial por país ─────────────────────────────────
-        st.divider()
-        st.subheader("Cobertura geoespacial por país")
-        cov_df["Cobertura %"] = (cov_df["Con coords"] / cov_df["Documentos"] * 100).round(1)
-        tabla(cov_df.sort_values("Documentos", ascending=False))
-        st.caption("**Limitación geoespacial:** UY 100 % · BR 33,8 % · ES 0 %. España deriva la "
-                   "ubicación de centroides de provincia (sin coordenada de evento); en Brasil "
-                   "RENAEST tiene ≈55 % de coordenadas nulas. Cobertura global ≈ 33,0 % (§4.3.9).")
+        st.warning(NOTA_GEO)
+        st.caption("Todas las consultas se resuelven con el aggregation framework nativo "
+                   "(MongoDB, Inc., 2024), sin extraer datos al cliente.")
 
     except Exception as e:
         st.error("No se pudo consultar MongoDB.")
         st.exception(e)
-
-    st.caption("Agregación y geoconsultas: framework nativo de MongoDB (MongoDB, Inc., 2024).")
 
 # ══════════════════════════════════════════════════════════════════════════
 # PÁGINA — CALIDAD & COBERTURA  (transparencia · rúbrica D5)
