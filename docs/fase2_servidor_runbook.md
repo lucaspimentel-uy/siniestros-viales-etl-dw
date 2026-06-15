@@ -45,23 +45,29 @@ Chequea y reporta:
 
 ---
 
-## 2. Archivos a desplegar (de `feature/m7-dashboard`)
+## 2. Desplegar los archivos (de `feature/m7-dashboard`) — EDITAR EN SITIO
 
-Llevar al directorio del dashboard del server (`streamlit/` o `dashboard/`; da igual mientras
-`config.py` quede UN nivel arriba, porque el bootstrap hace `_ROOT = _HERE.parent`):
+> ⚠️ **El `streamlit/app.py` del server NO se borra ni se cambia de archivo:** se sobrescribe
+> su **contenido** en el mismo path. La redirección `>` trunca y reescribe el archivo
+> existente (no lo elimina). El servicio sigue apuntando al mismo `streamlit/app.py`.
 
-| Archivo | Nota |
-|---------|------|
-| `app.py` | App de 11 secciones (reemplaza al `app.py` viejo del server). |
-| `constants.py` · `ui.py` · `charts.py` | Módulos del sistema de diseño (sin deps de Docker/config). |
+El server corre `streamlit/app.py`. La branch ya está pusheada, así que:
 
 ```bash
-git fetch && git checkout feature/m7-dashboard -- \
-    dashboard/app.py dashboard/constants.py dashboard/ui.py dashboard/charts.py
-# y copiarlos al dir donde corre el dashboard del server
+git fetch origin
+# sobrescribe el CONTENIDO de streamlit/app.py (MISMO archivo, sin borrarlo):
+git show feature/m7-dashboard:dashboard/app.py       > streamlit/app.py
+# módulos del sistema de diseño (nuevos en streamlit/):
+git show feature/m7-dashboard:dashboard/constants.py > streamlit/constants.py
+git show feature/m7-dashboard:dashboard/ui.py        > streamlit/ui.py
+git show feature/m7-dashboard:dashboard/charts.py    > streamlit/charts.py
 ```
 
-> No montar volúmenes ni dockerizar: nativo. `config.py` resuelve las conexiones.
+> Alternativa manual: abrí `streamlit/app.py` y reemplazá TODO su contenido por el de
+> `dashboard/app.py` de la branch (sin borrar el archivo); pegá los 3 módulos en `streamlit/`.
+
+`config.py` debe quedar UN nivel arriba de `streamlit/` (raíz del repo): el bootstrap hace
+`_ROOT = _HERE.parent`. No montar volúmenes ni dockerizar: es nativo, `config.py` resuelve todo.
 
 ---
 
