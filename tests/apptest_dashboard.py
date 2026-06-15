@@ -19,9 +19,11 @@ import sys
 import time
 from pathlib import Path
 
-# Bootstrap: raíz del repo (para `config`) y dashboard/ (para `ui`/`constants`/`app`).
+# Bootstrap: raíz del repo (para `config`) y el dir del dashboard (para `ui`/`app`).
+# El dir puede ser `dashboard/` (local) o `streamlit/` (server): se autodetecta.
 _ROOT = Path(__file__).resolve().parent.parent
-_DASH = _ROOT / "dashboard"
+_DASH = next((_ROOT / d for d in ("dashboard", "streamlit") if (_ROOT / d / "app.py").exists()),
+             _ROOT / "dashboard")
 for _p in (str(_DASH), str(_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
