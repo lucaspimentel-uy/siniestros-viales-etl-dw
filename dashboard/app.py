@@ -1048,6 +1048,15 @@ elif pagina == "🍷 Indicador WHO — Alcohol":
         df_who = df_who.dropna(subset=["alcohol"]).copy()
         df_who["alcohol"] = df_who["alcohol"].astype(float)
 
+        # Estado vacío robusto: si no hay cruce con el indicador WHO (tabla sin
+        # cargar o sin filas país+año), degradar con aviso en vez de romper
+        # st.columns(0) más abajo. Presentación: no altera la consulta.
+        if df_who.empty:
+            st.info("Sin datos del indicador WHO de alcohol (SA_0000001688) para "
+                    "2018–2022: `proyecto.indicador_who` no devolvió filas que crucen "
+                    "por país+año. Verificá la carga de ese indicador.")
+            st.stop()
+
         # ── KPIs: consumo medio 2018–2022 por país ─────────────────────────
         st.subheader("Consumo medio de alcohol per cápita 2018–2022")
         kpis = df_who.groupby("pais")["alcohol"].mean().round(2)
