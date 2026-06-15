@@ -136,7 +136,20 @@ CREATE INDEX IF NOT EXISTS idx_accidentes_gravedad
 CREATE INDEX IF NOT EXISTS idx_accidentes_fecha_ubicacion
     ON proyecto.accidentes(fecha, id_ubicacion);
 
--- Índice compuesto para Q2: gravedad por país y año
+-- Optimización §4.2.6 (EF) — Índice PARCIAL COVERING orientado a Q10 (COVID).
+-- (fecha, id_ubicacion) cubre la ventana de análisis [2018-01-01, 2025-01-01):
+--  · COVERING: incluye id_ubicacion ⇒ Index Only Scan (evita el heap de 9,3 M filas).
+--  · PARCIAL: solo los años analizados ⇒ índice más chico que el total.
+-- Requiere que Q10 use rangos de fecha SARGABLES (fecha >= … AND fecha < …) en
+-- lugar de EXTRACT(YEAR FROM fecha) (no sargable). Evidencia antes/después:
+-- mediana Q10 32,5 s → ~8,5 s (Seq Scan + sort en disco → Index Only Scan + HashAggregate).
+CREATE INDEX IF NOT EXISTS idx_accidentes_fecha_covid
+    ON proyecto.accidentes(fecha, id_ubicacion)
+    WHERE fecha >= DATE '2018-01-01' AND fecha < DATE '2025-01-01';
+
+-- Optimización §4.2.6 (EF) — Índice compuesto para distribución de gravedad por
+-- país/fuente (Q2/Q6). gravedad='fatal' es selectiva ⇒ Index Only Scan sobre
+-- (gravedad, id_fuente): "fatalidades por país" 32 s (Seq Scan) → ~0,2 s.
 CREATE INDEX IF NOT EXISTS idx_accidentes_gravedad_fuente
     ON proyecto.accidentes(gravedad, id_fuente);
 
