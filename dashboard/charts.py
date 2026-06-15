@@ -30,11 +30,13 @@ def estilizar(fig, **kw):
     exactamente la misma apariencia. `separators=",."` ⇒ decimal "," y miles "."
     en hovers y ejes (locale es-UY).
     """
+    # NOTA: no fijar `title_font` acá. Si una figura no tiene `title.text`, definir
+    # solo la fuente del título crea un objeto title vacío que Plotly.js renderiza
+    # como el literal "undefined". Las figuras con título lo heredan de `font`.
     fig.update_layout(
         template=PLOTLY_TEMPLATE, separators=",.",
         margin=dict(l=10, r=10, t=50, b=10),
         font=dict(family="Inter, 'Segoe UI', sans-serif", size=13, color="#1F2937"),
-        title_font=dict(size=15, color="#1F2937"),
         hoverlabel=dict(font_family="Inter, sans-serif", font_size=12),
         plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)",
     )
