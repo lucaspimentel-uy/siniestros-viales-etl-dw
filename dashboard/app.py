@@ -7,6 +7,24 @@ Modelo nuevo: gravedad {fatal | grave | leve | solo_danos} en tabla accidentes.
 
 import sys
 from pathlib import Path
+
+# ── Vendoring: librerías locales ────────────────────────────────────────────
+# El Python que corre el dashboard en el server (:18504) puede no traer plotly /
+# SQLAlchemy / python-dotenv / streamlit-option-menu. Las bajamos físicamente a
+# streamlit/librerias (pip install --target) y las cargamos desde ahí SIN tocar
+# el entorno global del profe. DEBE ir antes de importar esas libs (incluido
+# `from config`, que importa python-dotenv). Si la carpeta no existe (p. ej. en
+# local, donde las deps están instaladas normalmente) no hace nada.
+import os
+_VENDOR = Path(__file__).resolve().parent / "librerias"
+if _VENDOR.is_dir():
+    if str(_VENDOR) not in sys.path:
+        sys.path.insert(0, str(_VENDOR))
+    # La carpeta vendor solo existe en el server → forzamos el perfil `server`
+    # para que `config` cargue config/.env.server, sin depender de que el proceso
+    # del profe exporte APP_ENV. setdefault respeta un APP_ENV ya definido.
+    os.environ.setdefault("APP_ENV", "server")
+
 from urllib.parse import quote_plus
 
 import pandas as pd

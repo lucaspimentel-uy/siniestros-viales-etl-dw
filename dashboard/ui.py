@@ -9,7 +9,6 @@ como en 1.58 (host de dev): se ocultan los elementos de chrome por `data-testid`
 estables y se evita cualquier API nueva de Streamlit.
 """
 import streamlit as st
-from streamlit_option_menu import option_menu
 
 from constants import COLOR_SEVERIDAD  # paleta única (color-blind safe)
 
@@ -54,6 +53,32 @@ section[data-testid="stSidebar"], [data-testid="collapsedControl"],
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: #C7D0DC; border-radius: 6px; }
 ::-webkit-scrollbar-thumb:hover { background: #AEB9C8; }
+
+/* Navbar superior: st.radio(horizontal) estilizado como barra de pestañas.
+   Selectores sobre data-testid="stRadio" → estables en 1.35 y 1.57. Si el
+   navegador no soporta :has(), igual navega (degrada a radios planos). */
+div[data-testid="stRadio"] > div[role="radiogroup"] {
+  flex-direction: row; flex-wrap: wrap; gap: 4px; align-items: center;
+  background: #FFFFFF; border: 1px solid var(--border); border-radius: 14px;
+  padding: 0.45rem 0.55rem; box-shadow: var(--shadow); margin-bottom: 0.8rem;
+}
+div[data-testid="stRadio"] > div[role="radiogroup"] > label {
+  background: transparent; border-radius: 9px; margin: 2px 3px;
+  padding: 0.4rem 0.85rem; cursor: pointer; transition: all .15s ease;
+}
+div[data-testid="stRadio"] > div[role="radiogroup"] > label:hover { background: #EEF3F9; }
+/* Ocultar el círculo del radio: dejar solo el texto como "pestaña" */
+div[data-testid="stRadio"] > div[role="radiogroup"] > label > div:first-child { display: none; }
+div[data-testid="stRadio"] > div[role="radiogroup"] label p {
+  font-size: 0.82rem; font-weight: 500; color: #1F2937;
+}
+/* Pestaña activa (el label que contiene el input marcado) */
+div[data-testid="stRadio"] > div[role="radiogroup"] > label:has(input:checked) {
+  background: var(--primary); box-shadow: 0 2px 8px rgba(11,83,148,.30);
+}
+div[data-testid="stRadio"] > div[role="radiogroup"] > label:has(input:checked) p {
+  color: #FFFFFF !important; font-weight: 600;
+}
 
 /* Hero header por sección (banner con gradiente + brillo decorativo) */
 .lidia-hero {
@@ -157,32 +182,19 @@ def hero(titulo, subtitulo=None):
 
 
 def render_navbar(items, icons=None, key="nav"):
-    """Navbar horizontal superior (streamlit-option-menu). Devuelve la etiqueta elegida.
+    """Navbar horizontal superior. Devuelve la etiqueta elegida.
 
-    Las 11 secciones se muestran con etiquetas cortas + icono; el contenedor permite
-    `flex-wrap` para bajar a una segunda fila en pantallas angostas.
+    Implementado con `st.radio(horizontal=True)` — widget NATIVO disponible desde
+    Streamlit 1.18, por lo que funciona igual en 1.35.0 (Docker local) y 1.57.0
+    (server). Se estiliza como barra de pestañas (pills) vía CSS en `inject_css`
+    (selector `[data-testid="stRadio"]`). Antes usaba `streamlit-option-menu`, un
+    componente custom cuyo frontend rompía con el Streamlit nuevo del server
+    (página en blanco al navegar). `icons` se acepta por compatibilidad de firma
+    pero no se usa (st.radio no soporta iconos por opción).
     """
-    return option_menu(
-        menu_title=None, options=list(items), icons=icons, default_index=0,
-        orientation="horizontal", key=key,
-        styles={
-            "container": {
-                "padding": "0.45rem 0.55rem", "background-color": "#FFFFFF",
-                "border": "1px solid #E5E9F0",
-                "border-radius": "14px", "box-shadow": "0 1px 3px rgba(16,24,40,.06)",
-                "margin-bottom": "0.8rem", "flex-wrap": "wrap",
-            },
-            "icon": {"color": PRIMARY, "font-size": "0.95rem"},
-            "nav-link": {
-                "font-size": "0.82rem", "font-weight": "500", "color": "#1F2937",
-                "padding": "0.4rem 0.8rem", "margin": "2px 3px", "border-radius": "9px",
-                "transition": "all .15s ease", "--hover-color": "#EEF3F9",
-            },
-            "nav-link-selected": {
-                "background-color": PRIMARY, "color": "#FFFFFF", "font-weight": "600",
-                "box-shadow": "0 2px 8px rgba(11,83,148,.30)",
-            },
-        },
+    return st.radio(
+        "Navegación", list(items), index=0, horizontal=True,
+        key=key, label_visibility="collapsed",
     )
 
 
