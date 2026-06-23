@@ -1,0 +1,93 @@
+================================================================================
+ PESTANA 12 - PLAN B / TROUBLESHOOTING (si algo falla en vivo)
+================================================================================
+
+REGLA GENERAL: mantener la calma. Casi todo se arregla en 1-2 comandos. Si una demo
+no levanta, pasar a otra pestana y volver.
+
+--------------------------------------------------------------------------------
+ 1. "docker ..." no responde / pipe error
+--------------------------------------------------------------------------------
+  Causa: el engine de Docker Desktop no termino de arrancar.
+  Fix:   abrir Docker Desktop, esperar a que diga "Engine running", y:
+         docker info        # debe devolver Server Version
+  Tarda hasta ~1 min desde el arranque del SO.
+
+--------------------------------------------------------------------------------
+ 2. MongoDB (node0) no levanta / puerto 27017 ocupado
+--------------------------------------------------------------------------------
+  Causa: hay un mongod NATIVO en el host usando el 27017 -> el contenedor no puede
+         bindear el puerto y queda caido (el replica set funciona degradado).
+  Comprobar:
+         Get-Process mongod -ErrorAction SilentlyContinue
+         Get-NetTCPConnection -State Listen -LocalPort 27017 -ErrorAction SilentlyContinue
+  Fix (cerrar el mongod nativo; requiere PowerShell COMO ADMINISTRADOR):
+         Stop-Service MongoDB -Force        # si esta como servicio
+         # o, si es proceso suelto:  Stop-Process -Name mongod -Force
+  Luego recrear los nodos:
+         docker compose up -d mongodb mongodb2 mongodb3
+         docker compose up -d mongo-setup
+  Verificar:  rs.status().myState debe ser 1 en 'mongodb' (pestana 02/10).
+
+--------------------------------------------------------------------------------
+ 3. psql/mongosh piden contrasena
+--------------------------------------------------------------------------------
+  Estan en  .env  (PostgreSQL: POSTGRES_USER/POSTGRES_PASSWORD;
+  Mongo admin: MONGO_USER/MONGO_PASSWORD). Para evitar el prompt en comandos -c:
+         docker exec -e PGPASSWORD=<pass> -it siniestros_postgres psql -U siniestros_user -d siniestros_db -c "..."
+  (o cargar los helpers de la pestana 01).
+
+--------------------------------------------------------------------------------
+ 4. "python etl\cdc\cdc.py" da error de columnas en cdc_control
+--------------------------------------------------------------------------------
+  ES ESPERADO: ese script usa un esquema viejo de cdc_control. NO usarlo en la demo.
+  Para CDC -> pestana 03 (pytest tests/test_cdc.py  o  el walk-through SQL).
+
+--------------------------------------------------------------------------------
+ 5. La pagina del dashboard tarda mucho / se ve "Running..."
+--------------------------------------------------------------------------------
+  Es la primera consulta (cache frio), sobre todo MongoDB (8,7 M docs). Esperar.
+  Tip: abrir las paginas pesadas 1 min antes para calentar el cache.
+  Si una pagina tira error de Streamlit tras un rerun: refrescar el navegador (F5).
+
+--------------------------------------------------------------------------------
+ 6. El dashboard no muestra los ultimos cambios visuales
+--------------------------------------------------------------------------------
+  El contenedor corre la imagen construida; hay cambios sin reconstruir (pestana 11).
+  Reconstruir solo si esos cambios deben verse:
+         docker compose build dashboard
+         docker compose up -d --no-deps --force-recreate dashboard
+
+--------------------------------------------------------------------------------
+ 7. La pagina WHO/Alcohol aparece vacia
+--------------------------------------------------------------------------------
+  Falta cargar el indicador OMS. Es rapido e idempotente:
+         python etl\cargar_indicador_who.py
+  Verificar:  SELECT COUNT(*) FROM proyecto.indicador_who;   -- esperado 69
+
+--------------------------------------------------------------------------------
+ 8. Quedaron filas de prueba "(DEMO DEFENSA)" en la base
+--------------------------------------------------------------------------------
+         python scripts\demo_pipeline.py --limpiar
+  (borra solo lo marcado; no toca los 9,2 M de produccion)
+
+--------------------------------------------------------------------------------
+ 9. (Opcional) Reaplicar el validador $jsonSchema en MongoDB
+--------------------------------------------------------------------------------
+  La coleccion viva NO tiene el validador (se perdio al recrearla en la carga). Si se
+  quiere que coincida con el diseno (mongo\init_mongo.js) ANTES de la defensa, aplicar
+  con collMod y validationLevel 'moderate' (solo valida escrituras nuevas, no los
+  8,7M existentes que podrian tener gravedad/coords null):
+         (ver el $jsonSchema en mongo\init_mongo.js y aplicarlo con
+          db.runCommand({collMod:"accidentes", validator:{...}, validationLevel:"moderate"}))
+  RIESGO: si se deja validationLevel 'strict', updates a docs viejos con campos null
+  fallarian. Para la demo es mas seguro NO tocarlo y explicar el control via PostgreSQL
+  CHECK + capa TRANSFORM (pestana 05).
+
+--------------------------------------------------------------------------------
+ 10. Reset de emergencia (NO en vivo salvo desastre)
+--------------------------------------------------------------------------------
+  docker compose down            # apaga, CONSERVA datos
+  docker compose up -d postgres mongodb mongodb2 mongodb3 ; docker compose up -d mongo-setup
+  NUNCA  docker compose down -v  (borra los volumenes -> se pierden los 9,2 M).
+================================================================================

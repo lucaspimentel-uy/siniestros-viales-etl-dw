@@ -1,0 +1,60 @@
+================================================================================
+ PESTANA 06 - IDEMPOTENCIA
+================================================================================
+
+OBJETIVO
+--------
+Demostrar que correr el ETL N veces sobre el mismo input produce el MISMO estado
+final: no duplica. La clave es el UPSERT por clave natural (no "borrar + recargar").
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"Cada registro de origen tiene una clave natural determinista (MD5). La carga hace
+INSERT ... ON CONFLICT (clave_natural) DO UPDATE en PostgreSQL y replace_one(upsert)
+en MongoDB. Si reprocesamos, las filas caen en 'modificado', no en 'alta': el conteo
+total no cambia. Esto hace el pipeline seguro de re-ejecutar tras un fallo."
+
+================================================================================
+ DEMO RAPIDA - con el mini-ETL (la mas visual)
+================================================================================
+1) Primera corrida:
+     python scripts\demo_pipeline.py
+   ESPERADO:  3 upsertados (3 nuevos / 0 modificados)   Total +3
+
+2) Segunda corrida (mismo input):
+     python scripts\demo_pipeline.py
+   ESPERADO:  3 upsertados (0 nuevos / 3 modificados -> idempotente)   Total +0
+
+   -> El total de accidentes NO cambia entre la 1a y la 2a corrida. Eso es idempotencia.
+
+3) (Opcional) Mostrar la restriccion que lo garantiza:
+     docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db -c "\d proyecto.accidentes"
+   Buscar:  "uq_accidentes_clave" UNIQUE CONSTRAINT, (clave_natural)
+   y el indice unico ix_clave_natural en Mongo (pestana 02).
+
+LIMPIEZA:
+     python scripts\demo_pipeline.py --limpiar
+
+================================================================================
+ DEMO FORMAL - suite de tests de idempotencia (informe §4.2.5)
+================================================================================
+  python -m pytest tests/test_idempotencia.py -v
+
+QUE VERIFICA:
+  - 1a carga de 6 registros sinteticos -> 6 filas.
+  - DELETE del lote -> 6 eliminados.
+  - 2a carga de los MISMOS 6 -> 6 (no 12).
+  - replace_one(upsert=True) dos veces en Mongo -> 1 documento (no 2).
+  - Todo con ROLLBACK: produccion intacta (9,2 M).
+
+RESULTADO ESPERADO:  6 passed (~pocos segundos).
+
+PUNTO FINO PARA PREGUNTAS
+-------------------------
+  * clave natural:  BR = md5('2|'+num_acidente)  (RENAEST trae ID limpio);
+                    UY/ES = md5(id_fuente+'|'+hash de la fila cruda)  (no traen ID).
+  * El UPSERT preserva id_clima: el enriquecimiento climatico previo NO se pierde al
+    reprocesar (la columna id_clima no se pisa en el DO UPDATE).
+  * Las dimensiones (ubicacion/vehiculo) son get-or-create con UNIQUE: no se crea una
+    fila de dimension por hecho (snowflake real deduplicado).
+================================================================================

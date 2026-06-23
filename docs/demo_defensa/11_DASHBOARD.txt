@@ -1,0 +1,57 @@
+================================================================================
+ PESTANA 11 - DASHBOARD STREAMLIT
+================================================================================
+
+OBJETIVO
+--------
+Cerrar la demo con la capa de presentacion: el dashboard analitico que responde las
+10 preguntas, con cache, vocabulario homologado y consultas a ambos motores.
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"Toda la infraestructura se sirve en un dashboard Streamlit + Plotly. Lee del Data
+Warehouse a traves de vistas materializadas (para latencia baja) y de MongoDB para
+lo geoespacial. Cubre Q1-Q10 mas indicadores de la OMS y un panel de calidad."
+
+PASOS
+-----
+1) Asegurar el contenedor arriba:
+     docker compose up -d dashboard
+     Invoke-WebRequest -UseBasicParsing http://localhost:8501/_stcore/health | % Content   # -> ok
+
+2) Abrir en el navegador:
+     http://localhost:8501
+
+3) Recorrido sugerido (navbar superior):
+     Resumen      -> KPIs con delta semantico (bajar siniestralidad = verde).
+     Evolucion    -> Q1 series anuales + linea vertical de COVID 2020.
+     Gravedad     -> Q2 distribucion 100% intra-pais (comparables pese a Brasil 89%).
+     Temporal     -> Q3/Q4/Q5 franjas horarias, dia de semana, estacionalidad.
+     Geografica   -> Q6 top regiones + mapa.
+     Tipos        -> Q7 (decodifica codigos DGT de Espana).
+     Clima        -> Q8 precipitacion vs volumen (cruce con Open-Meteo).
+     MongoDB      -> Q9 geoespacial 2dsphere (mapa) + pipelines P1-P7.
+     COVID        -> Q10 indice vs baseline 2018-2019 (toggle Brasil baseline-2019).
+     Alcohol/WHO  -> serie OMS + scatter alcohol vs %fatal (con caveat de correlacion).
+     Calidad      -> completitud y cobertura por pais/gravedad.
+
+QUE RESALTAR
+------------
+  * Paleta de severidad color-blind safe; formato es-UY (miles "." decimal ",").
+  * Notas de fuente/limitacion visibles (Brasil sin 'grave', Espana sin lat/lon, etc.).
+  * Transparencia: cada pagina dice de que motor y que Q sale
+    (ver docs\trazabilidad_dashboard.md).
+
+NOTA TECNICA (importante antes de la defensa)
+---------------------------------------------
+El contenedor corre la IMAGEN ya construida. Hay cambios en dashboard\app.py y
+dashboard\ui.py SIN COMMITEAR y SIN reconstruir: NO se reflejan en el contenedor.
+Si esos cambios deben verse en la demo, reconstruir (tarda varios minutos):
+     docker compose build dashboard
+     docker compose up -d --no-deps --force-recreate dashboard
+Si la version actual del contenedor ya sirve bien, NO hace falta tocar nada.
+
+  * La primera carga de cada pagina puede tardar (consultas frias / Mongo sobre 8,7M);
+    una vez cacheada va fluida. Abrir las paginas pesadas (MongoDB, Geografica) un
+    minuto ANTES de mostrarlas para que el cache este caliente.
+================================================================================

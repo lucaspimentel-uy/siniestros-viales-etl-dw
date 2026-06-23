@@ -1,0 +1,72 @@
+================================================================================
+ PESTANA 02 - VERIFICACION RAPIDA ("TODO OK")
+================================================================================
+
+OBJETIVO
+--------
+En < 1 minuto comprobar que ambas bases tienen los datos y los servicios responden.
+Sirve para abrir la demo con confianza.
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"Antes de empezar muestro el estado: PostgreSQL con 9,2 millones de siniestros
+integrados de los tres paises, MongoDB con su espejo documental e indice
+geoespacial, y los indicadores de la OMS cargados."
+
+PASO 1 - Servicios arriba
+-------------------------
+  docker compose ps
+  Esperado: postgres / mongodb / mongodb2 / mongodb3 / dashboard = Up (healthy).
+
+PASO 2 - Conteos en PostgreSQL
+------------------------------
+Abrir psql (pide la contrasena de POSTGRES_USER, esta en .env):
+  docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db
+
+Pegar dentro de psql:
+  SELECT u.pais, COUNT(*) AS total
+  FROM proyecto.accidentes a
+  JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
+  GROUP BY u.pais ORDER BY total DESC;
+
+  SELECT
+    (SELECT COUNT(*) FROM proyecto.accidentes)     AS accidentes,
+    (SELECT COUNT(*) FROM proyecto.indicador_who)  AS who,
+    (SELECT COUNT(*) FROM proyecto.fuente_dato)    AS fuentes,
+    (SELECT COUNT(*) FROM proyecto.rechazados)     AS rechazados;
+
+  SELECT id_fuente, nombre_organismo, pais_origen, formato FROM proyecto.fuente_dato ORDER BY id_fuente;
+
+RESULTADO ESPERADO (LOCAL, verificado 2026-06-23)
+  pais     | total
+  Brasil   | 8371800
+  Espana   |  670418
+  Uruguay  |  224347      <- en el servidor del profe: 224694 (total 9.266.912)
+
+  accidentes | who | fuentes | rechazados
+   9266565   | 69  |    3    |     0
+  Fuentes: 1=UNASEV (Uruguay,CSV) | 2=RENAEST (Brasil,CSV) | 3=DGT (Espana,XLSX)
+
+  Salir de psql:  \q
+
+PASO 3 - Conteos e indices en MongoDB
+-------------------------------------
+  docker exec siniestros_mongodb mongosh "mongodb://etl_mongo:etl_mongo_2026@localhost:27017/siniestros_nosql?authSource=siniestros_nosql" --quiet --eval "print('docs: ' + db.accidentes.countDocuments({})); printjson(db.accidentes.getIndexes().map(i=>i.name)); print('estado RS (1=PRIMARY): ' + rs.status().myState)"
+
+RESULTADO ESPERADO
+  docs: 8779385
+  indices: _id_, ix_clave_natural, ubicacion.coordenadas_2dsphere, pais_1_fecha_1,
+           gravedad_1, tipo_accidente_1
+  estado RS (1=PRIMARY): 1
+
+PASO 4 - Dashboard
+------------------
+  Invoke-WebRequest -UseBasicParsing http://localhost:8501/_stcore/health | % Content   # -> ok
+
+NOTAS PARA RESPONDER PREGUNTAS
+------------------------------
+  * PG (9,26 M) > Mongo (8,78 M): diferencia conocida de cobertura de la carga LOCAL;
+    en el servidor ambos motores tienen el total. Mostrar como honestidad metodologica.
+  * Brasil concentra ~89 % -> todas las comparativas son intra-pais (proporciones),
+    nunca volumenes absolutos agregados.
+================================================================================

@@ -1,0 +1,71 @@
+================================================================================
+ PESTANA 07 - CALIDAD DE DATOS (4 DIMENSIONES DAMA)
+================================================================================
+
+OBJETIVO
+--------
+Mostrar la bateria de tests de calidad que valida el dataset cargado segun las
+dimensiones DAMA: completitud, unicidad, consistencia/validez e integridad.
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"La calidad no se afirma, se prueba. Tenemos una suite automatizada que mide cuatro
+dimensiones DAMA sobre los dos motores, con umbrales explicitos. La documentacion
+formal esta en docs\tablas_testing_4_2_4.md."
+
+DIMENSIONES CUBIERTAS
+---------------------
+  Completitud   : % de NULLs en fecha/gravedad/tipo/pais/region (< umbral).
+  Unicidad      : 0 duplicados por clave en accidentes y ubicacion.
+  Consistencia  : fechas en rango [2018, 2025]; Espana <= 2024; validez de
+                  vocabulario gravedad {fatal,grave,leve,solo_danos} y pais.
+  Integridad    : 0 huerfanos en las FK (id_ubicacion, id_vehiculo, id_fuente);
+                  fuentes semilla presentes; cobertura de volumen por pais.
+
+================================================================================
+ OPCION A - Suite completa
+================================================================================
+  python -m pytest tests/test_calidad.py -v
+
+  NOTA: recorre los 9,2 M de filas -> tarda ~3-5 min. Para la defensa conviene
+  haberla corrido ANTES y mostrar el resultado, o usar la Opcion B (subconjunto).
+
+  RESULTADO ESPERADO en produccion (servidor): forma parte del total
+  "51 passed, 1 skipped" de la suite completa.
+  (El unico SKIP es unicidad por id_accidente en Mongo: Mongo usa su propio _id;
+  la unicidad real se valida por clave natural en idempotencia, §4.2.5.)
+
+================================================================================
+ OPCION B - Subconjunto rapido (recomendado para la demo en vivo)
+================================================================================
+Correr solo algunos tests por nombre (-k) para que termine en segundos:
+
+  python -m pytest tests/test_calidad.py -v -k "validez or integridad or volumen"
+
+  Muestra validez de dominios (gravedad/pais), integridad referencial (FK) y
+  cobertura de volumen por pais, sin recorrer las dimensiones mas pesadas.
+
+================================================================================
+ OPCION C - Una consulta de calidad "en crudo" (muy visual)
+================================================================================
+Abrir psql y mostrar que NO hay valores fuera de dominio:
+  docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db
+
+  -- gravedad: todo dentro del vocabulario controlado
+  SELECT gravedad, COUNT(*) FROM proyecto.accidentes GROUP BY gravedad ORDER BY 2 DESC;
+
+  -- valores fuera de dominio (debe dar 0 filas)
+  SELECT COUNT(*) AS fuera_de_dominio FROM proyecto.accidentes
+  WHERE gravedad NOT IN ('fatal','grave','leve','solo_danos');
+
+  -- completitud de fecha (0 NULLs)
+  SELECT COUNT(*) FILTER (WHERE fecha IS NULL) AS fechas_null, COUNT(*) total
+  FROM proyecto.accidentes;
+  \q
+
+RESULTADO ESPERADO
+  gravedad: leve (mayoria) / solo_danos / fatal / grave; fuera_de_dominio = 0;
+  fechas_null = 0.
+  NOTA: 'grave' solo aparece en UY y ES (RENAEST Brasil no distingue grave/leve ->
+  limitacion documentada).
+================================================================================

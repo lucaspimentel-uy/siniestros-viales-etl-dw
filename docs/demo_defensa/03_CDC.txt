@@ -1,0 +1,93 @@
+================================================================================
+ PESTANA 03 - CDC (CAPTURA DE CAMBIOS / CHANGE DATA CAPTURE)
+================================================================================
+
+OBJETIVO
+--------
+Demostrar la deteccion de ALTAS (registros nuevos) y MODIFICACIONES sin reprocesar
+todo el dataset, y el control de cargas en proyecto.cdc_control.
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"El CDC permite cargas incrementales: en vez de releer 9 millones de filas, solo
+procesamos lo nuevo o lo modificado desde la ultima carga. El estado se registra en
+la tabla proyecto.cdc_control (high-water-mark por fuente). La estrategia es
+diferenciada: UNASEV/RENAEST por fecha+hora, DGT por hash MD5 de fila."
+
+------------------------------------------------------------------------
+IMPORTANTE - NO usar  python etl\cdc\cdc.py  EN LA DEMO
+------------------------------------------------------------------------
+Ese script crea/usa una version VIEJA de cdc_control (columnas pais/ultima_fecha)
+que NO coincide con el esquema desplegado por sql\init.sql
+(tabla_destino/ultima_carga/registros_nuevos/modo_carga/estado) y por lo tanto
+FALLA contra la BD real. Para demostrar CDC usar la OPCION A (tests) o la B (SQL).
+
+================================================================================
+ OPCION A (RECOMENDADA) - Suite de tests CDC (rapida, con ROLLBACK)
+================================================================================
+Desde la raiz del repo (lee credenciales de config\.env.local automaticamente):
+
+  python -m pytest tests/test_cdc.py -v
+
+QUE HACE (escenario §4.2.4 del informe):
+  - Inserta 5 registros sinteticos con fecha futura (altas) y los detecta.
+  - Modifica la gravedad de un registro (leve -> fatal) y verifica el cambio.
+  - Hace ROLLBACK: la produccion (9,2 M) queda intacta.
+
+RESULTADO ESPERADO (verificado 2026-06-23)
+  7 passed, 4 skipped  en ~6 s
+  Los 4 "skipped" son los tests que verifican las 3 cargas FULL en cdc_control:
+  se saltan porque en LOCAL cdc_control esta vacia (el ETL no la siembra). En el
+  servidor (cdc_control poblada) esos 4 tambien pasan -> 51 passed, 1 skipped.
+
+================================================================================
+ OPCION B - Walk-through manual en SQL (mas visual)
+================================================================================
+Abrir psql:
+  docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db
+
+--- B1. Sembrar el estado de las 3 cargas FULL (para que se vea el control) ---
+  INSERT INTO proyecto.cdc_control (tabla_destino, registros_nuevos, modo_carga, estado)
+  VALUES ('accidentes_uy', 224347, 'full', 'ok'),
+         ('accidentes_br', 8371800,'full', 'ok'),
+         ('accidentes_es', 670418, 'full', 'ok');
+
+  SELECT tabla_destino, registros_nuevos, modo_carga, estado, ultima_carga
+  FROM proyecto.cdc_control ORDER BY id_cdc;
+
+--- B2. Simular una CARGA INCREMENTAL (alta detectada despues del high-water-mark) ---
+  -- "ultima fecha cargada" para Uruguay:
+  SELECT MAX(fecha) AS ultima_fecha_uy
+  FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion)
+  WHERE u.pais = 'Uruguay';
+
+  -- insertar 1 alta posterior y registrar la corrida incremental:
+  INSERT INTO proyecto.accidentes
+    (clave_natural, fecha, hora, tipo_accidente, gravedad, latitud, longitud,
+     id_ubicacion, id_vehiculo, id_fuente)
+  SELECT md5('cdc-demo-1'), DATE '2025-12-31', '23:00',
+         'CHOQUE (DEMO DEFENSA)', 'leve', -34.90, -56.17,
+         (SELECT id_ubicacion FROM proyecto.ubicacion WHERE pais='Uruguay' LIMIT 1),
+         (SELECT id_vehiculo  FROM proyecto.vehiculo LIMIT 1), 1;
+
+  INSERT INTO proyecto.cdc_control (tabla_destino, registros_nuevos, modo_carga, estado)
+  VALUES ('accidentes_uy', 1, 'incremental', 'ok');
+
+  -- ver la fila nueva detectada como "posterior a la ultima carga":
+  SELECT fecha, tipo_accidente, gravedad FROM proyecto.accidentes
+  WHERE tipo_accidente LIKE '%DEMO DEFENSA%';
+
+--- B3. Simular una MODIFICACION ---
+  UPDATE proyecto.accidentes SET gravedad='fatal'
+  WHERE tipo_accidente LIKE '%DEMO DEFENSA%';
+  SELECT fecha, gravedad FROM proyecto.accidentes WHERE tipo_accidente LIKE '%DEMO DEFENSA%';
+
+--- B4. LIMPIEZA (dejar todo como estaba) ---
+  DELETE FROM proyecto.accidentes WHERE tipo_accidente LIKE '%DEMO DEFENSA%';
+  DELETE FROM proyecto.cdc_control WHERE tabla_destino IN
+         ('accidentes_uy','accidentes_br','accidentes_es');
+  \q
+
+NOTA: la pestana 04 (scripts\demo_pipeline.py) tambien registra automaticamente una
+fila incremental en cdc_control, asi que sirve igual para ilustrar el CDC.
+================================================================================

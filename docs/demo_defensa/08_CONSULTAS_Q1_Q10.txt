@@ -1,0 +1,107 @@
+================================================================================
+ PESTANA 08 - CONSULTAS ANALITICAS Q1-Q10 (SQL + NoSQL GEOESPACIAL)
+================================================================================
+
+OBJETIVO
+--------
+Ejecutar algunas de las 10 preguntas del proyecto directo en los motores, mostrando
+SQL (window functions, agregaciones) y NoSQL (geoespacial con 2dsphere).
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"Las 10 preguntas estan resueltas y servidas en el dashboard. Aca muestro el SQL
+crudo de algunas y una consulta geoespacial en MongoDB que el modelo relacional no
+resuelve eficientemente."
+
+Abrir psql:
+  docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db
+
+--------------------------------------------------------------------------------
+ Q1 - Evolucion anual + variacion interanual (window function LAG)
+--------------------------------------------------------------------------------
+  SELECT u.pais,
+         EXTRACT(YEAR FROM a.fecha)::int AS anio,
+         COUNT(*) AS total,
+         COUNT(*) - LAG(COUNT(*)) OVER (
+             PARTITION BY u.pais ORDER BY EXTRACT(YEAR FROM a.fecha)
+         ) AS var_interanual
+  FROM proyecto.accidentes a
+  JOIN proyecto.ubicacion u USING (id_ubicacion)
+  WHERE u.pais = 'Uruguay' AND EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2024
+  GROUP BY u.pais, anio
+  ORDER BY anio;
+  -- (quitar el filtro de pais para ver los tres)
+
+--------------------------------------------------------------------------------
+ Q2 - Distribucion de gravedad homologada por pais
+--------------------------------------------------------------------------------
+  SELECT u.pais, a.gravedad, COUNT(*) AS total
+  FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion)
+  GROUP BY u.pais, a.gravedad
+  ORDER BY u.pais, total DESC;
+  -- Notar: Brasil sin 'grave' (RENAEST no lo distingue -> limitacion documentada).
+
+--------------------------------------------------------------------------------
+ Q6 - Top 10 regiones con mas siniestros FATALES
+--------------------------------------------------------------------------------
+  SELECT u.pais, u.region, COUNT(*) AS fatales
+  FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion)
+  WHERE a.gravedad = 'fatal'
+  GROUP BY u.pais, u.region
+  ORDER BY fatales DESC
+  LIMIT 10;
+
+--------------------------------------------------------------------------------
+ Q10 - Impacto COVID (indice 2020-2024 vs baseline 2018-2019) - version optimizada
+--------------------------------------------------------------------------------
+  SET max_parallel_workers_per_gather = 0;
+  WITH base AS (
+    SELECT u.pais, COUNT(*)::numeric / 2 AS promedio_base
+    FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion)
+    WHERE a.fecha >= DATE '2018-01-01' AND a.fecha < DATE '2020-01-01'
+    GROUP BY u.pais),
+  anual AS (
+    SELECT u.pais, EXTRACT(YEAR FROM a.fecha)::int AS anio, COUNT(*)::numeric AS total
+    FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion)
+    WHERE a.fecha >= DATE '2020-01-01' AND a.fecha < DATE '2025-01-01'
+    GROUP BY u.pais, anio)
+  SELECT a.pais, a.anio,
+         ROUND((a.total / b.promedio_base - 1) * 100, 2) AS indice_pct
+  FROM anual a JOIN base b USING (pais)
+  ORDER BY a.pais, a.anio;
+  -- Archivo completo y comentado: sql\queries\q10_covid_optimizada.sql
+  -- (la formulacion con rangos de fecha es SARGABLE -> ver pestana 09)
+
+  Salir:  \q
+
+--------------------------------------------------------------------------------
+ Q9 - DISTRIBUCION GEOESPACIAL EN MONGODB (indice 2dsphere)  *** EL DIFERENCIAL ***
+--------------------------------------------------------------------------------
+Esto NO se hace bien en SQL: requiere indice geoespacial. Coordenadas GeoJSON en
+orden [longitud, latitud].
+
+Guardar este bloque y pegarlo (usa here-string para que PowerShell no toque los $):
+
+  $js = @'
+  var mvd = [-56.1645, -34.9011];   // [lng, lat] de Montevideo
+  // a) accidentes dentro de 5 km (geoWithin / centerSphere)
+  print("dentro de 5km de Montevideo: " +
+    db.accidentes.countDocuments({"ubicacion.coordenadas":
+      {$geoWithin: {$centerSphere: [mvd, 5/6378.1]}}}));
+  // b) los 3 mas cercanos a < 2 km (geoNear usa el indice 2dsphere)
+  printjson(db.accidentes.aggregate([
+    {$geoNear: {near: {type:"Point", coordinates: mvd}, distanceField:"dist_m",
+                maxDistance: 2000, spherical: true}},
+    {$project: {_id:0, pais:1, gravedad:1, dist_m:{$round:["$dist_m",0]}}},
+    {$limit: 3}
+  ]).toArray());
+  '@
+  $js | docker exec -i siniestros_mongodb mongosh "mongodb://etl_mongo:etl_mongo_2026@localhost:27017/siniestros_nosql?authSource=siniestros_nosql" --quiet
+
+RESULTADO ESPERADO (verificado 2026-06-23)
+  dentro de 5km de Montevideo: 29299
+  geoNear 2km -> 3 documentos con su distancia en metros (usa ubicacion.coordenadas_2dsphere)
+
+EXTRA - Cruce con la OMS (JOIN semantico pais+anio): % fatal vs alcohol per capita
+  Archivo: sql\queries\q_alcohol_vs_fatalidad.sql  (indicador SA_0000001688, 2018-2022)
+================================================================================

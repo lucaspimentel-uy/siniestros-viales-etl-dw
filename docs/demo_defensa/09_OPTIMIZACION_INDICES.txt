@@ -1,0 +1,71 @@
+================================================================================
+ PESTANA 09 - OPTIMIZACION E INDICES (EXPLAIN ANTES/DESPUES)  - informe §4.2.6
+================================================================================
+
+OBJETIVO
+--------
+Mostrar el impacto de la optimizacion: reformular Q10 a un predicado SARGABLE para
+que el planner use un indice parcial covering, bajando el tiempo ~3x.
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"Un filtro EXTRACT(YEAR FROM fecha) NO es sargable: el planner debe leer todo el
+indice y descartar filas con un Filter. Reescribiendolo como rango de fechas
+(fecha >= X AND fecha < Y) se vuelve una condicion de ACCESO, y creamos un indice
+PARCIAL COVERING (fecha, id_ubicacion) acotado a la ventana de analisis. Resultado:
+Index Only Scan con Heap Fetches 0 y ~3x menos tiempo."
+
+Abrir psql:
+  docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db
+  SET max_parallel_workers_per_gather = 0;   -- medicion serial reproducible
+
+--------------------------------------------------------------------------------
+ ANTES - predicado NO sargable (EXTRACT)
+--------------------------------------------------------------------------------
+  EXPLAIN (ANALYZE)
+  SELECT u.pais, COUNT(*)
+  FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion)
+  WHERE EXTRACT(YEAR FROM a.fecha) BETWEEN 2020 AND 2024
+  GROUP BY u.pais;
+
+  QUE MOSTRAR EN EL PLAN (verificado 2026-06-23):
+    -> Index Only Scan ... idx_accidentes_fecha_ubicacion
+         Filter: ((EXTRACT(year FROM fecha) >= 2020) AND (... <= 2024))
+         Rows Removed by Filter: 3244592        <- lee de mas y descarta
+    Execution Time: ~12.700 ms
+
+--------------------------------------------------------------------------------
+ DESPUES - predicado SARGABLE (rango de fechas) + indice parcial covering
+--------------------------------------------------------------------------------
+  EXPLAIN (ANALYZE, BUFFERS)
+  SELECT u.pais, COUNT(*)
+  FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion)
+  WHERE a.fecha >= DATE '2020-01-01' AND a.fecha < DATE '2025-01-01'
+  GROUP BY u.pais;
+
+  QUE MOSTRAR EN EL PLAN (verificado 2026-06-23):
+    -> Index Only Scan ... idx_accidentes_fecha_covid
+         Heap Fetches: 0                         <- covering: no toca el heap
+       (sin Filter: el rango es condicion de acceso)
+    Execution Time: ~4.300 ms                    <- ~3x mas rapido
+
+  El indice esta versionado en sql\init.sql:
+    idx_accidentes_fecha_covid (fecha, id_ubicacion)
+      WHERE fecha >= '2018-01-01' AND fecha < '2025-01-01'   (PARCIAL + COVERING)
+
+--------------------------------------------------------------------------------
+ Ver todos los indices de la tabla de hechos
+--------------------------------------------------------------------------------
+  \di+ proyecto.accidentes*
+  (o:  SELECT indexname FROM pg_indexes WHERE tablename='accidentes';)
+  \q
+
+--------------------------------------------------------------------------------
+ Evidencia formal (benchmark con metodologia del baseline)
+--------------------------------------------------------------------------------
+  python tests\bench_optimizacion.py
+  - 5 corridas/consulta (descarta la fria), mediana + p95, ejecucion serial.
+  - Compara SQL vs NoSQL en las consultas compartidas (temporal Q1, geoespacial Q9).
+  - Genera reporte JSON en logs\reporte_optimizacion_<fecha>.json
+  Documento: docs\optimizacion_rendimiento_4_2_6.md  (mediana Q10 ~19,6 s -> ~5,2 s).
+================================================================================

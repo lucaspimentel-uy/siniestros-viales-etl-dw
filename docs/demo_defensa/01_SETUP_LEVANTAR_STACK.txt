@@ -1,0 +1,76 @@
+================================================================================
+ PESTANA 01 - SETUP: LEVANTAR EL STACK DOCKER
+================================================================================
+
+OBJETIVO
+--------
+Dejar corriendo PostgreSQL (primary + standby), el replica set de MongoDB y el
+dashboard, listos para la demo. Todo desde la raiz del repo en PowerShell.
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"Todo el ecosistema esta orquestado con Docker Compose: 4 servicios (PostgreSQL,
+MongoDB en replica set, el ETL en Python y el dashboard), en una red interna
+aislada. Lo levanto con un comando."
+
+PRE-REQUISITOS
+--------------
+  - Docker Desktop abierto con el engine corriendo:    docker info
+  - El mongod NATIVO del host APAGADO (sino choca con el puerto 27017). Comprobar:
+        Get-Process mongod -ErrorAction SilentlyContinue
+    Si aparece, ver pestana 12 (Plan B) para apagarlo.
+
+PASO 1 - Ubicarse en la raiz del repo
+-------------------------------------
+  cd "C:\Users\Lucas\Desktop\Proyecto Ingenieria de Datos"
+
+PASO 2 - Levantar bases de datos (primary + 3 nodos Mongo)
+----------------------------------------------------------
+  docker compose up -d postgres mongodb mongodb2 mongodb3
+
+  Esperar ~30 s a que esten "healthy":
+  docker compose ps
+
+PASO 3 - Inicializar el replica set de MongoDB (one-shot)
+---------------------------------------------------------
+  docker compose up -d mongo-setup
+  docker logs siniestros_mongo_setup --tail 12
+
+  Esperado (ultima linea):
+    [rs-init]  Replica Set inicializado correctamente.
+    Nodos: mongodb (PRIMARY) | mongodb2 (SECONDARY) | mongodb3 (ARBITER)
+
+PASO 4 - (Opcional) Standby de PostgreSQL para la demo de replicacion
+---------------------------------------------------------------------
+  docker compose up -d postgres_standby      # ver pestana 10
+
+PASO 5 - Dashboard
+------------------
+  docker compose up -d dashboard
+  # health:
+  Invoke-WebRequest -UseBasicParsing http://localhost:8501/_stcore/health | % Content
+  # esperado: ok
+
+ATAJOS DE SESION (opcional pero comodo: define helpers psql/mongo sin exponer claves)
+-------------------------------------------------------------------------------------
+Pegar UNA vez al inicio de la sesion de PowerShell:
+
+  Get-Content .env, config\.env.local | ForEach-Object {
+    if ($_ -match '^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.+?)\s*$') { Set-Item "env:$($matches[1])" $matches[2] }
+  }
+  function psqlc  { docker exec -e PGPASSWORD=$env:POSTGRES_PASSWORD -it siniestros_postgres psql -U $env:POSTGRES_USER -d $env:POSTGRES_DB @args }
+  function mongoc { docker exec -it siniestros_mongodb mongosh "mongodb://$($env:MONGO_USER):$($env:MONGO_PASSWORD)@localhost:27017/?authSource=admin" @args }
+
+Luego se usa:   psqlc -c "SELECT 1;"      o      mongoc --eval "rs.status().myState"
+(Si preferis no usar helpers, cada pestana trae el  docker exec ...  completo.)
+
+RESULTADO ESPERADO
+------------------
+  docker compose ps  ->  postgres, mongodb, mongodb2, mongodb3 = Up (healthy);
+                         dashboard = Up; mongo-setup = Exited (0).
+
+APAGAR (al terminar la defensa; CONSERVA los datos en los volumenes)
+--------------------------------------------------------------------
+  docker compose down
+  (NUNCA usar  docker compose down -v  -> borra los volumenes y los 9,2 M registros)
+================================================================================

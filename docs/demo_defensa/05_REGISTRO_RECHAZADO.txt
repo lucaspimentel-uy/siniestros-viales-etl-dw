@@ -1,0 +1,78 @@
+================================================================================
+ PESTANA 05 - REGISTRO QUE EL ETL RECHAZA
+================================================================================
+
+OBJETIVO
+--------
+Mostrar las DOS lineas de defensa contra datos invalidos:
+  (1) El ETL valida en TRANSFORM y desvia las filas malas a proyecto.rechazados.
+  (2) La BASE DE DATOS rechaza por CHECK constraints lo que viole el modelo.
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"El pipeline no aborta por una fila mala: la captura, registra el motivo y sigue
+(diseno tolerante a fallos). Ademas, la propia base impone reglas de dominio con
+CHECK constraints, asi que aunque el ETL fallara, datos imposibles no entran."
+
+================================================================================
+ PARTE 1 - Rechazo en el ETL (capa TRANSFORM)
+================================================================================
+El CSV de demo (pestana 04) trae 2 filas invalidas a proposito:
+  - fila con fecha "99/99/9999"  -> motivo "Fecha invalida"
+  - fila sin coordenadas (X,Y vacios) -> motivo "Coordenadas invalidas"
+
+PASOS
+-----
+1) Correr el mini-ETL (si no se corrio en la pestana 04):
+     python scripts\demo_pipeline.py
+
+   En la salida se ve:
+     [2] TRANSFORM -> 3 validos | 2 rechazados
+         - RECHAZO: Fecha invalida
+         - RECHAZO: Coordenadas invalidas
+
+2) Ver las filas rechazadas persistidas con su motivo y el dato crudo:
+     docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db -c "SELECT motivo_rechazo, LEFT(datos_raw,60) AS dato_crudo FROM proyecto.rechazados WHERE datos_raw LIKE '%DEMO DEFENSA%';"
+
+RESULTADO ESPERADO
+     motivo_rechazo        | dato_crudo
+     Fecha invalida        | {'fecha': NaT, 'Calle': 'FECHA INVALIDA', ...
+     Coordenadas invalidas | {'fecha': Timestamp('2025-12-18 ...'), 'Calle': 'SIN ...
+
+================================================================================
+ PARTE 2 - Rechazo en la BASE DE DATOS (CHECK constraints)
+================================================================================
+Abrir psql:
+  docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db
+
+a) Gravedad fuera del vocabulario controlado -> la base lo rechaza:
+   INSERT INTO proyecto.accidentes (clave_natural,fecha,gravedad,id_fuente)
+   VALUES (md5('demo-bad-1'),'2024-01-01','catastrofica',1);
+
+   ESPERADO:
+   ERROR:  new row for relation "accidentes" violates check constraint "accidentes_gravedad_check"
+   (solo se admite gravedad IN ('fatal','grave','leve','solo_danos'))
+
+b) Fecha en el futuro -> la base lo rechaza:
+   INSERT INTO proyecto.accidentes (clave_natural,fecha,gravedad,id_fuente)
+   VALUES (md5('demo-bad-2'),'2099-01-01','leve',1);
+
+   ESPERADO:
+   ERROR:  new row for relation "accidentes" violates check constraint "accidentes_fecha_check"
+   (la regla es  fecha <= CURRENT_DATE)
+
+(Ninguno de los dos INSERT persiste: la transaccion se aborta. Salir con \q)
+
+NOTA HONESTA SOBRE MONGODB
+--------------------------
+El validador $jsonSchema de la coleccion (definido en mongo\init_mongo.js, con enum
+de gravedad y GeoJSON) NO esta actualmente aplicado en la coleccion viva: se perdio
+cuando el ETL recrea la coleccion en la carga. Por eso NO demostrar rechazo en Mongo
+en vivo (un valor fuera de enum entraria). El control de dominio efectivo hoy esta
+en PostgreSQL (CHECK) + la capa TRANSFORM del ETL. (Ver pestana 12 si se quiere
+reaplicar el validador antes de la defensa.)
+
+LIMPIEZA
+--------
+  python scripts\demo_pipeline.py --limpiar
+================================================================================

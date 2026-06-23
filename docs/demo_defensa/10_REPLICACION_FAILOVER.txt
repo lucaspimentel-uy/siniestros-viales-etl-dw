@@ -1,0 +1,66 @@
+================================================================================
+ PESTANA 10 - REPLICACION Y FAILOVER (PostgreSQL WAL + MongoDB Replica Set)
+================================================================================
+
+OBJETIVO
+--------
+Mostrar alta disponibilidad: PostgreSQL con streaming replication (primary->standby)
+y MongoDB como replica set con failover automatico por quorum.
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"PostgreSQL replica por WAL streaming hacia un standby de solo lectura (failover
+manual). MongoDB usa un replica set de 3 nodos (primario, secundario y arbitro):
+si cae el primario, el arbitro vota y promueve al secundario automaticamente."
+
+================================================================================
+ PARTE 1 - PostgreSQL: streaming replication
+================================================================================
+1) Levantar el standby (clona del primary por pg_basebackup; tarda ~60-90 s la
+   primera vez):
+     docker compose up -d postgres_standby
+     docker compose ps        # esperar postgres_standby = Up (healthy)
+
+2) En el PRIMARY, ver la conexion de replicacion activa:
+     docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db -c "SELECT client_addr, state, sync_state, sent_lsn, replay_lsn FROM pg_stat_replication;"
+   ESPERADO: 1 fila con state='streaming'.
+
+3) Probar que el standby es de SOLO LECTURA y va en linea (puerto 5443):
+     docker exec -it siniestros_postgres_standby psql -U siniestros_user -d siniestros_db -c "SELECT pg_is_in_recovery();"   -- esperado: t (true)
+     docker exec -it siniestros_postgres_standby psql -U siniestros_user -d siniestros_db -c "SELECT COUNT(*) FROM proyecto.accidentes;"  -- mismos datos que el primary
+
+   (Un INTENT de escritura en el standby falla: "cannot execute INSERT in a
+    read-only transaction" -> demuestra el rol de hot standby.)
+
+================================================================================
+ PARTE 2 - MongoDB: replica set y failover automatico
+================================================================================
+1) Ver el estado del set (roles de los 3 nodos):
+     docker exec siniestros_mongodb mongosh -u mongo_admin -p mongo_pass_2026 --authenticationDatabase admin --quiet --eval "rs.status().members.forEach(m=>print(m.name+'  ->  '+m.stateStr))"
+   ESPERADO:
+     mongodb:27017   ->  PRIMARY
+     mongodb2:27017  ->  SECONDARY
+     mongodb3:27017  ->  ARBITER
+
+2) (Opcional, espectacular) FAILOVER en vivo: forzar la baja del primario y ver la
+   eleccion automatica del nuevo primario:
+     docker exec siniestros_mongodb mongosh -u mongo_admin -p mongo_pass_2026 --authenticationDatabase admin --quiet --eval "rs.stepDown(60)"
+   Esperar ~5-10 s y re-consultar el estado (el secundario pasa a PRIMARY):
+     docker exec siniestros_mongodb2 mongosh -u mongo_admin -p mongo_pass_2026 --authenticationDatabase admin --quiet --eval "rs.status().members.forEach(m=>print(m.name+'  ->  '+m.stateStr))"
+
+   NOTA: tras el failover el dashboard sigue funcionando porque la URI de conexion
+   lista los 3 nodos con replicaSet=siniestros-rs (el driver redescubre el primario).
+   El primario original vuelve como SECONDARY al reincorporarse.
+
+================================================================================
+ DISENO (para preguntas) - estado objetivo del informe
+================================================================================
+  PostgreSQL : 1 Primary (local) + 1 Standby (cloud), failover MANUAL
+               (cambiar PG_HOST a postgres_standby).
+  MongoDB    : 1 Primary + 2 Secondaries (uno en Atlas Free Tier), failover
+               AUTOMATICO por quorum. En este entorno local el 3er nodo es ARBITRO
+               (no almacena datos, solo vota) por limites de disco.
+  Sharding   : disenado pero NO activado (shard key {ubicacion.pais:1, _id:"hashed"});
+               se justifica activarlo solo si el volumen lo exige (89% en Brasil ->
+               evita hot shard). Ver config\sharding-commands.js.
+================================================================================

@@ -1,0 +1,66 @@
+================================================================================
+ PESTANA 04 - INSERTAR UN NUEVO DATO CRUDO + ETL INCREMENTAL
+================================================================================
+
+OBJETIVO
+--------
+Mostrar el pipeline REAL (extract -> transform -> load) procesando un dato crudo
+nuevo, en segundos, y persistiendolo en PostgreSQL. Sin esperar los ~75 min de la
+carga completa.
+
+QUE DECIR AL TRIBUNAL
+---------------------
+"Simulo que UNASEV publica registros nuevos. Tomo un CSV crudo en el formato
+original, y corro el MISMO codigo del ETL (transformar_uruguay + cargar_pais con
+UPSERT por clave natural). Las filas validas entran al Data Warehouse; reproyecta
+las coordenadas UTM a WGS84 y homologa la gravedad al vocabulario controlado."
+
+POR QUE ES FIEL Y NO UNA SIMULACION
+-----------------------------------
+scripts\demo_pipeline.py importa y ejecuta las funciones REALES del proyecto:
+  etl.transform.transformer.transformar_uruguay   (reproyeccion pyproj, gravedad, rechazos)
+  etl.load.loader_postgres.cargar_pais            (UPSERT ON CONFLICT por clave_natural)
+Solo cambia el ORIGEN: un CSV diminuto en vez del de 224 mil filas.
+
+EL DATO CRUDO (se puede abrir/editar en vivo)
+---------------------------------------------
+  docs\demo_defensa\datasets\demo_uy_nuevos.csv
+Formato identico a UNASEV (Fecha, Calle, Tipo de Siniestro, Gravedad, ..., X, Y con
+coordenadas UTM zona 21S). Tiene 5 filas: 3 validas + 2 que el ETL rechazara
+(pestana 05). Todas marcadas con "(DEMO DEFENSA)" para poder limpiarlas.
+
+PASOS
+-----
+1) (Opcional) Mostrar el CSV crudo:
+     Get-Content docs\demo_defensa\datasets\demo_uy_nuevos.csv
+
+2) Correr el mini-ETL (desde la raiz del repo):
+     python scripts\demo_pipeline.py
+
+3) Verificar en PostgreSQL que entraron las 3 filas nuevas:
+     docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db -c "SELECT fecha, gravedad, tipo_accidente, ROUND(latitud,4) lat, ROUND(longitud,4) lon FROM proyecto.accidentes WHERE tipo_accidente LIKE '%DEMO DEFENSA%' ORDER BY fecha;"
+
+RESULTADO ESPERADO (verificado 2026-06-23)
+------------------------------------------
+  [2] TRANSFORM -> 3 validos | 2 rechazados (Fecha invalida, Coordenadas invalidas)
+  [3] LOAD      -> 3 upsertados (3 nuevos / 0 modificados)
+  Total accidentes: 9.266.565 -> 9.266.568 (+3)
+
+  En psql se ven las 3 filas con coordenadas ya reproyectadas a WGS84:
+    2025-12-15 | fatal | CHOQUE FRONTAL (DEMO DEFENSA) | -34.9015 | -56.1750  (Montevideo)
+    2025-12-16 | leve  | DESPISTE (DEMO DEFENSA)       | -34.8651 | -56.1069  (Las Piedras)
+    2025-12-17 | grave | ATROPELLO (DEMO DEFENSA)      | -34.9067 | -56.1790  (Montevideo)
+  -> Notar: la gravedad cruda (FATAL/LEVE/GRAVE) quedo homologada a minusculas del
+     vocabulario controlado {fatal, grave, leve, solo_danos}.
+
+LIMPIEZA (dejar la BD como estaba)
+----------------------------------
+  python scripts\demo_pipeline.py --limpiar
+  (borra SOLO las filas "(DEMO DEFENSA)" en accidentes/rechazados/cdc_control)
+
+VARIANTE "ETL completo" (NO en vivo - solo para mencionar)
+----------------------------------------------------------
+La carga real de los 3 paises se corre asi (idempotente por clave natural):
+  docker compose run --rm etl python main_por_pais.py            # ~75 min
+  docker compose run --rm etl python main_por_pais.py --rebuild  # TRUNCATE + recarga
+================================================================================
