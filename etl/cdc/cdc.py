@@ -18,46 +18,79 @@ logging.basicConfig(
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
 
+# Mapa pais (codigo interno del CDC) -> valor real en proyecto.ubicacion.pais.
+# El high-water-mark se DERIVA de los datos (MAX(fecha) ya cargada por pais), no de
+# una columna de cdc_control: el esquema desplegado (sql/init.sql) registra la corrida
+# (tabla_destino/ultima_carga/registros_*/modo_carga/estado), no la fecha tope.
+PAIS_DW = {'uruguay': 'Uruguay', 'brasil': 'Brasil', 'espana': 'España'}
+
+
 def crear_tabla_control(conn):
+    """Verifica/crea cdc_control con el MISMO esquema que sql/init.sql.
+
+    En el stack normal la tabla YA existe (la crea init.sql, cuyo dueño es el
+    superusuario) y el rol del ETL (etl_user) NO tiene privilegio DDL sobre el
+    esquema: por eso el CREATE se intenta de forma tolerante y, si el rol no puede
+    crear, se hace rollback y se confirma que la tabla exista (caso normal)."""
     cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS proyecto.cdc_control (
-            id             SERIAL PRIMARY KEY,
-            pais           VARCHAR(50),
-            ultima_fecha   DATE,
-            ultima_ejecucion TIMESTAMP DEFAULT NOW(),
-            registros_procesados INT
-        )
-    """)
-    conn.commit()
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS proyecto.cdc_control (
+                id_cdc                SERIAL PRIMARY KEY,
+                tabla_destino         VARCHAR(60)  NOT NULL,
+                ultima_carga          TIMESTAMP    NOT NULL DEFAULT NOW(),
+                registros_nuevos      INT          DEFAULT 0,
+                registros_modificados INT          DEFAULT 0,
+                modo_carga            VARCHAR(20)  CHECK (modo_carga IN ('full', 'incremental')),
+                estado                VARCHAR(20)  CHECK (estado IN ('ok', 'error', 'running'))
+            )
+        """)
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        logging.info(f"[CDC] No se pudo CREATE cdc_control ({exc}); se asume preexistente.")
+        cur.execute("SELECT to_regclass('proyecto.cdc_control')")
+        if cur.fetchone()[0] is None:
+            cur.close()
+            raise RuntimeError("proyecto.cdc_control no existe y el rol no puede crearla")
     cur.close()
-    print("✅ Tabla CDC control creada")
-    logging.info("[CDC] Tabla control creada")
+    print("✅ Tabla CDC control verificada")
+    logging.info("[CDC] Tabla control verificada")
 
 def get_ultima_fecha(conn, pais):
+    """High-water-mark: la fecha mas reciente YA cargada para ese pais.
+    Se deriva de proyecto.accidentes (no de cdc_control). Devuelve None si el pais
+    no tiene datos todavia (primera ejecucion)."""
+    pais_dw = PAIS_DW.get(pais)
+    if pais_dw is None:
+        return None
     cur = conn.cursor()
     cur.execute("""
-        SELECT ultima_fecha FROM proyecto.cdc_control
-        WHERE pais = %s
-        ORDER BY ultima_ejecucion DESC
-        LIMIT 1
-    """, (pais,))
+        SELECT MAX(a.fecha)
+        FROM proyecto.accidentes a
+        JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
+        WHERE u.pais = %s
+    """, (pais_dw,))
     row = cur.fetchone()
     cur.close()
     return row[0] if row else None
 
-def actualizar_control(conn, pais, ultima_fecha, registros):
+def actualizar_control(conn, tabla_destino, registros_nuevos, registros_modificados=0,
+                       modo_carga='incremental', estado='ok'):
+    """Registra una corrida en cdc_control (esquema sql/init.sql)."""
     cur = conn.cursor()
     cur.execute("""
-        INSERT INTO proyecto.cdc_control (pais, ultima_fecha, registros_procesados)
-        VALUES (%s, %s, %s)
-    """, (pais, ultima_fecha, registros))
+        INSERT INTO proyecto.cdc_control
+            (tabla_destino, registros_nuevos, registros_modificados, modo_carga, estado)
+        VALUES (%s, %s, %s, %s, %s)
+    """, (tabla_destino, int(registros_nuevos), int(registros_modificados), modo_carga, estado))
     conn.commit()
     cur.close()
 
 def carga_incremental_sql(conn, df, pais, id_fuente):
     from load.loader_postgres import cargar_pais
 
+    tabla_destino = f"accidentes_{pais}"
     ultima_fecha = get_ultima_fecha(conn, pais)
 
     if ultima_fecha:
@@ -72,13 +105,12 @@ def carga_incremental_sql(conn, df, pais, id_fuente):
     if len(df_nuevo) == 0:
         print(f"   ℹ️  No hay registros nuevos para {pais}")
         logging.info(f"[CDC] {pais}: sin registros nuevos")
+        actualizar_control(conn, tabla_destino, 0, 0, 'incremental', 'ok')
         return 0
 
     ins, err = cargar_pais(conn, df_nuevo, id_fuente)
-
-    if len(df_nuevo) > 0:
-        max_fecha = df_nuevo['fecha'].max()
-        actualizar_control(conn, pais, max_fecha, ins)
+    # En el filtro incremental (fecha > watermark) todo es alta -> registros_nuevos=ins.
+    actualizar_control(conn, tabla_destino, ins, 0, 'incremental', 'ok')
 
     logging.info(f"[CDC] {pais}: {ins} nuevos registros insertados")
     return ins
