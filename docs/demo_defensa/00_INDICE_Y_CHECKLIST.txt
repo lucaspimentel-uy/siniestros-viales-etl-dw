@@ -4,6 +4,13 @@
  Lucas Pimentel - Victor Uria - Boris Furtado
 ================================================================================
 
+**** IMPORTANTE - USAR POWERSHELL (no cmd.exe) ****
+Estas guias usan comandos de PowerShell (Get-Content, Get-ChildItem,
+Invoke-WebRequest, bloques $js = @'...'@). Si tu prompt es  C:\...>  estas en
+cmd.exe: escribi  powershell  y Enter para entrar a PowerShell, o abri Windows
+Terminal / PowerShell. (docker, python, git y psql via docker exec andan en ambos;
+en cmd, "Get-Content archivo" se reemplaza por "type archivo".)
+
 COMO USAR ESTAS GUIAS
 ---------------------
 Cada pestana (archivo .txt) es una prueba/demostracion autocontenida con:

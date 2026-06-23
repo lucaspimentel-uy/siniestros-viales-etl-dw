@@ -15,6 +15,7 @@ aislada. Lo levanto con un comando."
 
 PRE-REQUISITOS
 --------------
+  - ABRIR POWERSHELL (no cmd.exe). Si el prompt es C:\...> escribi: powershell <Enter>
   - Docker Desktop abierto con el engine corriendo:    docker info
   - El mongod NATIVO del host APAGADO (sino choca con el puerto 27017). Comprobar:
         Get-Process mongod -ErrorAction SilentlyContinue
