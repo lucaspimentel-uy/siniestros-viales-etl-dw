@@ -1461,14 +1461,20 @@ elif pagina == "🗄️ Consulta MongoDB":
                     tabla(d.rename(columns={"rango": "Anillo", "total": "Total",
                         "fatales": "Fatales", "pct_fatal": "% Fatal"}))
 
-                    # Mapa de puntos en el radio (preserva el mapa de la antigua página Q9)
+                    # Mapa de puntos en el radio. Usamos $sample (NO $limit sobre el orden
+                    # de $geoNear): $geoNear entrega los puntos de cerca a lejos, así que un
+                    # $limit fijo devolvía siempre los 4000 MÁS CERCANOS (el núcleo denso) y
+                    # el mapa no cambiaba al mover el slider (en Montevideo/São Paulo hay
+                    # decenas de miles de puntos hasta en 5 km → ampliar el radio solo agregaba
+                    # puntos lejanos que el $limit recortaba). Con $sample la muestra se
+                    # reparte por TODO el radio y se expande visiblemente al subirlo.
                     pts = list(col.aggregate([
                         {"$geoNear": {"near": {"type": "Point", "coordinates": [lon0, lat0]},
                             "distanceField": "dist_m", "maxDistance": radio_km * 1000,
                             "spherical": True}},
-                        {"$limit": 4000},
                         {"$project": {"_id": 0, "gravedad": 1, "fecha": 1,
-                            "coords": "$ubicacion.coordenadas.coordinates"}}]))
+                            "coords": "$ubicacion.coordenadas.coordinates"}},
+                        {"$sample": {"size": 4000}}]))
                     filas = [{"lon": p["coords"][0], "lat": p["coords"][1],
                               "gravedad": p.get("gravedad") or "s/d",
                               "grav_lbl": etiqueta_sev(p["gravedad"]) if p.get("gravedad") else "Sin dato",
