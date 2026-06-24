@@ -6,6 +6,7 @@ Modelo nuevo: gravedad {fatal | grave | leve | solo_danos} en tabla accidentes.
 """
 
 import sys
+import json
 from pathlib import Path
 
 # ── Vendoring: librerías locales ────────────────────────────────────────────
@@ -45,7 +46,7 @@ from config import (
     MONGO_DB, get_mongo_client,
 )
 from constants import (  # fuente única de verdad visual (ver dashboard/constants.py)
-    GRAVEDADES, POBLACION, PAISES,
+    GRAVEDADES, POBLACION, PAISES, REGION_A_COD_INE,
     COLOR_SEVERIDAD, COLOR_PAIS, ETIQUETA_SEVERIDAD,
     NOTA_BRASIL, NOTA_ESPANA, NOTA_GEO, NOTA_RENAEST_2018, NOTA_COVID, FUENTE,
     etiqueta_sev, color_sev, colores_sev,
@@ -91,6 +92,17 @@ def mongo_agg(coll, pipeline):
 def query(sql, params=None):
     with get_engine().connect() as conn:
         return pd.read_sql(text(sql), conn, params=params or {})
+
+@st.cache_data(show_spinner=False)
+def geojson_espana():
+    """Carga (una sola vez) el GeoJSON de provincias de España para el choropleth.
+
+    El archivo se empaqueta en la imagen (dashboard/assets/). Las features se
+    identifican por `properties.cod_prov` (código INE), no por nombre — ver
+    constants.REGION_A_COD_INE."""
+    ruta = _HERE / "assets" / "es_provincias.geojson"
+    with open(ruta, encoding="utf-8") as fh:
+        return json.load(fh)
 
 def tasa(df, col, nuevo):
     if "pais" in df.columns:
@@ -661,8 +673,8 @@ elif pagina == "🚗 Tipos de Siniestro":
             st.warning("**Limitación ES:** `tipo_accidente` conserva el **código numérico DGT** "
                        "original (decodificado arriba); no se homologó con UY/BR en el ETL.")
         else:
-            st.warning("**Nota UY:** algunos rótulos pueden mostrar artefactos de encoding Latin-1. "
-                       "'Caída' refiere principalmente a motociclistas (nomenclatura UNASEV).")
+            st.info("**Nota UY:** 'Caída' refiere principalmente a motociclistas "
+                    "(nomenclatura UNASEV). Los rótulos se cargan en UTF-8 (acentos correctos).")
         st.info("**Limitación de comparabilidad:** los vocabularios de tipo de las tres fuentes no "
                 "están homologados entre sí; la comparación directa entre países requiere una tabla "
                 "de mapeo, fuera del alcance de esta entrega (§4.3.7).")
@@ -719,50 +731,86 @@ elif pagina == "🗺️ Distribución Geográfica":
         st.divider()
         st.subheader("Mapa de siniestros")
 
-        COLOR_MAP = {g: color_sev_rgb(g, 200) for g in GRAVEDADES}
-        df_mapa = query("""
-            SELECT a.latitud, a.longitud, a.gravedad, a.fecha::text AS fecha
-            FROM proyecto.accidentes a
-            JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-            WHERE u.pais = :pais
-              AND EXTRACT(YEAR FROM a.fecha) = :anio
-              AND a.latitud IS NOT NULL AND a.longitud IS NOT NULL
-              AND a.latitud BETWEEN -60 AND 60
-              AND a.longitud BETWEEN -90 AND 20
-            LIMIT 50000
-        """, params={"pais": pais_geo, "anio": anio_geo})
+        if pais_geo == "España":
+            # España no tiene coordenadas a nivel de evento (la ubicación se deriva de
+            # centroides de provincia) → en vez del mapa de puntos, un CHOROPLETH por
+            # provincia: cada provincia se pinta según su volumen de siniestros
+            # (más siniestros = rojo más fuerte). Match por código INE (cod_prov).
+            import plotly.express as px
+            # Todos los años (2018–2024): consistente con las barras Q6 de arriba
+            # (misma matview) y robusto al selector de año (España no publica 2025).
+            df_prov = query("""
+                SELECT region, total, fatal AS fatales
+                FROM proyecto.mv_acc_region_pais
+                WHERE pais = 'España'
+            """)
 
-        if df_mapa.empty:
-            st.info(f"**Sin coordenadas para {pais_geo} en {anio_geo}.** "
-                    + ("España deriva la ubicación de centroides de provincia: no hay "
-                       "coordenadas a nivel de evento (0 %)." if pais_geo == "España"
-                       else "No hay registros georreferenciados para ese filtro."))
+            if df_prov.empty:
+                st.info("Sin datos de provincias de España.")
+            else:
+                df_prov["cod"] = df_prov["region"].map(REGION_A_COD_INE)
+                df_prov["pct_fatal"] = (df_prov["fatales"] / df_prov["total"] * 100).round(2)
+                sin_cod = df_prov[df_prov["cod"].isna()]["region"].tolist()
+                df_prov = df_prov.dropna(subset=["cod"])
+                fig_es = px.choropleth(
+                    df_prov, geojson=geojson_espana(), locations="cod",
+                    featureidkey="properties.cod_prov", color="total",
+                    color_continuous_scale="Reds", hover_name="region",
+                    hover_data={"cod": False, "total": ":,", "fatales": ":,", "pct_fatal": ":.2f"},
+                    labels={"total": "Siniestros", "fatales": "Fatales", "pct_fatal": "% fatal"})
+                fig_es.update_geos(fitbounds="locations", visible=False)
+                fig_es.update_traces(marker_line_color="white", marker_line_width=0.5)
+                fig_es.update_layout(
+                    margin=dict(l=0, r=0, t=10, b=0), height=540, separators=",.",
+                    coloraxis_colorbar=dict(title="Siniestros"),
+                    font=dict(family="Inter, 'Segoe UI', sans-serif", color="#1F2937"))
+                st.plotly_chart(fig_es, use_container_width=True)
+                st.caption(f"Choropleth por provincia — {fmt_int(int(df_prov['total'].sum()))} "
+                           f"siniestros de España (2018–2024) por provincia "
+                           f"(color = volumen; más rojo = más siniestros).")
+                if sin_cod:
+                    st.caption("⚠️ Provincias sin mapear al GeoJSON: " + ", ".join(sin_cod))
         else:
-            st.caption(f"Mostrando {fmt_int(len(df_mapa))} siniestros de {pais_geo} en {anio_geo} "
-                       f"(muestra de hasta 50.000 puntos).")
-            df_mapa["gravedad"] = df_mapa["gravedad"].fillna("s/d")
-            df_mapa["grav_lbl"] = df_mapa["gravedad"].apply(lambda v: etiqueta_sev(v) if v != "s/d" else "Sin dato")
-            df_mapa["color"] = df_mapa["gravedad"].apply(
-                lambda v: COLOR_MAP.get(v, [46, 117, 182, 180]))
-            df_mapa = df_mapa.rename(columns={"latitud": "lat", "longitud": "lon"})
+            COLOR_MAP = {g: color_sev_rgb(g, 200) for g in GRAVEDADES}
+            df_mapa = query("""
+                SELECT a.latitud, a.longitud, a.gravedad, a.fecha::text AS fecha
+                FROM proyecto.accidentes a
+                JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
+                WHERE u.pais = :pais
+                  AND EXTRACT(YEAR FROM a.fecha) = :anio
+                  AND a.latitud IS NOT NULL AND a.longitud IS NOT NULL
+                  AND a.latitud BETWEEN -60 AND 60
+                  AND a.longitud BETWEEN -90 AND 20
+                LIMIT 50000
+            """, params={"pais": pais_geo, "anio": anio_geo})
 
-            centros = {
-                "Uruguay": {"lat": -32.5, "lon": -56.0, "zoom": 6},
-                "Brasil":  {"lat": -15.0, "lon": -50.0, "zoom": 4},
-                "España":  {"lat":  40.0, "lon":  -3.5, "zoom": 5},
-            }
-            centro = centros.get(pais_geo, centros["Uruguay"])
-            st.pydeck_chart(pdk.Deck(
-                layers=[pdk.Layer("ScatterplotLayer", data=df_mapa,
-                    get_position="[lon, lat]", get_color="color",
-                    get_radius=3000, pickable=True, opacity=0.8)],
-                initial_view_state=pdk.ViewState(
-                    latitude=centro["lat"], longitude=centro["lon"],
-                    zoom=centro["zoom"], pitch=0),
-                tooltip={"text": "Gravedad: {grav_lbl}\nFecha: {fecha}"},
-                map_style="road",
-            ))
-            leyenda_severidad(sin_dato=True)
+            if df_mapa.empty:
+                st.info(f"**Sin registros georreferenciados para {pais_geo} en {anio_geo}.**")
+            else:
+                st.caption(f"Mostrando {fmt_int(len(df_mapa))} siniestros de {pais_geo} en {anio_geo} "
+                           f"(muestra de hasta 50.000 puntos).")
+                df_mapa["gravedad"] = df_mapa["gravedad"].fillna("s/d")
+                df_mapa["grav_lbl"] = df_mapa["gravedad"].apply(lambda v: etiqueta_sev(v) if v != "s/d" else "Sin dato")
+                df_mapa["color"] = df_mapa["gravedad"].apply(
+                    lambda v: COLOR_MAP.get(v, [46, 117, 182, 180]))
+                df_mapa = df_mapa.rename(columns={"latitud": "lat", "longitud": "lon"})
+
+                centros = {
+                    "Uruguay": {"lat": -32.5, "lon": -56.0, "zoom": 6},
+                    "Brasil":  {"lat": -15.0, "lon": -50.0, "zoom": 4},
+                }
+                centro = centros.get(pais_geo, centros["Uruguay"])
+                st.pydeck_chart(pdk.Deck(
+                    layers=[pdk.Layer("ScatterplotLayer", data=df_mapa,
+                        get_position="[lon, lat]", get_color="color",
+                        get_radius=3000, pickable=True, opacity=0.8)],
+                    initial_view_state=pdk.ViewState(
+                        latitude=centro["lat"], longitude=centro["lon"],
+                        zoom=centro["zoom"], pitch=0),
+                    tooltip={"text": "Gravedad: {grav_lbl}\nFecha: {fecha}"},
+                    map_style="road",
+                ))
+                leyenda_severidad(sin_dato=True)
         st.caption(FUENTE + "  \n" + NOTA_GEO)
 
     except Exception as e:
@@ -1348,7 +1396,7 @@ elif pagina == "🗄️ Consulta MongoDB":
         # ── P7 — Geoespacial (Q9): $geoNear + anillos + mapa ───────────────
         with tabs[6]:
             st.subheader("Distribución geoespacial cerca de capital (Q9)")
-            st.caption("Operadores: `$geoNear` (índice 2dsphere) + `$group` + `$switch`")
+            st.caption("Operadores: `$geoNear` (índice 2dsphere) + `$bucket` (anillos dinámicos) + `$cond`")
             CIUDADES = {
                 "Montevideo (UY)": (-56.1645, -34.9011),
                 "São Paulo (BR)":  (-46.6333, -23.5505),
@@ -1360,30 +1408,45 @@ elif pagina == "🗄️ Consulta MongoDB":
             with cc2:
                 radio_km = st.slider("Radio máximo (km)", 5, 50, 20, 5, key="mp7_radio")
             lon0, lat0 = CIUDADES[ciudad]
+            # Anillos DINÁMICOS: el radio se divide en 5 bandas iguales, así mover el
+            # slider re-reparte TODOS los puntos. Antes los cortes 0-5/5-10/10-20 eran
+            # FIJOS → subir el radio solo agrandaba el bucket "20+" y las 3 primeras
+            # barras no cambiaban (parecía que el slider no hacía nada). Como el slider
+            # avanza de a 5 km, cada banda mide km enteros. `$bucket` agrupa por el
+            # límite inferior numérico, evitando el orden alfabético erróneo del $sort
+            # anterior (que ponía "10-20 km" antes que "5-10 km").
+            n_anillos = 5
+            paso_km = radio_km / n_anillos
+            km_bordes = [round(i * paso_km) for i in range(n_anillos + 1)]
+            bordes_m = [k * 1000 for k in km_bordes]
+            bordes_m[-1] += 1  # incluir el punto exactamente en el radio máximo
+            etiquetas = [f"{km_bordes[i]}–{km_bordes[i + 1]} km" for i in range(n_anillos)]
             p7 = [
                 {"$geoNear": {"near": {"type": "Point", "coordinates": [lon0, lat0]},
                     "distanceField": "dist_m", "maxDistance": radio_km * 1000, "spherical": True}},
-                {"$group": {"_id": {"$switch": {"branches": [
-                    {"case": {"$lt": ["$dist_m", 5000]},  "then": "0-5 km"},
-                    {"case": {"$lt": ["$dist_m", 10000]}, "then": "5-10 km"},
-                    {"case": {"$lt": ["$dist_m", 20000]}, "then": "10-20 km"}],
-                    "default": "20+ km"}},
-                    "total": {"$sum": 1},
-                    "fatales": {"$sum": {"$cond": [{"$eq": ["$gravedad", "fatal"]}, 1, 0]}}}},
-                {"$sort": {"_id": 1}},
+                {"$bucket": {
+                    "groupBy": "$dist_m", "boundaries": bordes_m, "default": "resto",
+                    "output": {"total": {"$sum": 1},
+                        "fatales": {"$sum": {"$cond": [{"$eq": ["$gravedad", "fatal"]}, 1, 0]}}}}},
             ]
             st.code(
-                'db.accidentes.aggregate([{ "$geoNear": {\n'
-                f'  "near": {{ "type": "Point", "coordinates": [{lon0}, {lat0}] }},\n'
-                f'  "distanceField": "dist_m", "maxDistance": {radio_km * 1000}, "spherical": true\n'
-                '}}, ... ])', language="javascript")
+                'db.accidentes.aggregate([\n'
+                f'  {{ "$geoNear": {{ "near": {{ "type": "Point", "coordinates": [{lon0}, {lat0}] }},\n'
+                f'      "distanceField": "dist_m", "maxDistance": {radio_km * 1000}, "spherical": true }} }},\n'
+                f'  {{ "$bucket": {{ "groupBy": "$dist_m", "boundaries": {bordes_m} }} }} ])',
+                language="javascript")
             try:
-                with st.spinner(f"Ejecutando $geoNear a ≤{radio_km} km de {ciudad}…"):
+                with st.spinner(f"Ejecutando $geoNear + $bucket a ≤{radio_km} km de {ciudad}…"):
                     res = list(col.aggregate(p7))
-                if res:
-                    d = pd.DataFrame([{"rango": r["_id"], "total": r["total"],
-                        "fatales": r["fatales"]} for r in res])
-                    d["pct_fatal"] = (d["fatales"] / d["total"] * 100).round(2)
+                # Reindexar a los 5 anillos en orden (los vacíos quedan en 0).
+                por_lo = {r["_id"]: r for r in res if isinstance(r["_id"], (int, float))}
+                filas_anillos = [{"rango": etiquetas[i],
+                                  "total":   por_lo.get(bordes_m[i], {}).get("total", 0),
+                                  "fatales": por_lo.get(bordes_m[i], {}).get("fatales", 0)}
+                                 for i in range(n_anillos)]
+                if any(f["total"] for f in filas_anillos):
+                    d = pd.DataFrame(filas_anillos)
+                    d["pct_fatal"] = (d["fatales"] / d["total"].replace(0, pd.NA) * 100).round(2)
                     c1, c2 = st.columns(2)
                     with c1:
                         st.markdown(f"**Siniestros por anillo · {ciudad}**")
@@ -1424,8 +1487,19 @@ elif pagina == "🗄️ Consulta MongoDB":
                             tooltip={"text": "Gravedad: {grav_lbl}\nFecha: {fecha}"},
                             map_style="road"))
                         leyenda_severidad(sin_dato=True)
+                elif "(ES)" in ciudad:
+                    # España deriva la ubicación de centroides de provincia → sus
+                    # documentos NO llevan coordenadas a nivel de evento (campo NULL),
+                    # por lo que el índice 2dsphere (sparse) no los incluye y $geoNear
+                    # devuelve 0. No es un fallo del índice, es la cobertura de la fuente.
+                    st.info("**Sin coordenadas a nivel de evento para España (DGT).** La "
+                            "ubicación se deriva de **centroides de provincia**, así que los "
+                            "documentos no tienen punto GeoJSON propio y `$geoNear` no los "
+                            "alcanza (0 % de cobertura geoespacial). Probá **Montevideo** o "
+                            "**São Paulo**, que sí tienen coordenadas. El índice 2dsphere está activo.")
                 else:
-                    st.warning("Sin resultados en el radio. Verificá el índice 2dsphere.")
+                    st.warning("Sin resultados en el radio para esta ciudad. Probá ampliar el "
+                               "radio o verificá que el índice 2dsphere esté activo.")
             except Exception as ge:
                 st.warning("`$geoNear` no disponible: falta el índice **2dsphere**. Crear con "
                            "`db.accidentes.createIndex({'ubicacion.coordenadas': '2dsphere'})`. "

@@ -48,6 +48,29 @@ COLOR_PAIS = {
 # ── Población de referencia (para tasas / 100k hab.) ─────────────────────────
 POBLACION = {"Uruguay": 3_499_451, "Brasil": 213_500_000, "España": 49_687_120}
 
+# ── España: región (nombre INE) → código INE de provincia (2 dígitos) ────────
+# El ETL (transformer.PROVINCIAS) guarda `region` como el NOMBRE oficial INE de la
+# provincia. El choropleth de la página Geográfica matchea contra el GeoJSON
+# `dashboard/assets/es_provincias.geojson` por su propiedad `cod_prov` (código INE
+# "01".."52"), que es estable aunque el nombre del GeoJSON sea bilingüe
+# ("A Coruña", "Illes Balears", "València/Valencia"…). Por eso el match es por
+# CÓDIGO, no por nombre.
+REGION_A_COD_INE = {
+    "Álava": "01", "Albacete": "02", "Alicante": "03", "Almería": "04", "Ávila": "05",
+    "Badajoz": "06", "Balears (Illes)": "07", "Barcelona": "08", "Burgos": "09",
+    "Cáceres": "10", "Cádiz": "11", "Castellón": "12", "Ciudad Real": "13",
+    "Córdoba": "14", "Coruña (A)": "15", "Cuenca": "16", "Girona": "17",
+    "Granada": "18", "Guadalajara": "19", "Gipuzkoa": "20", "Huelva": "21",
+    "Huesca": "22", "Jaén": "23", "León": "24", "Lleida": "25", "Rioja (La)": "26",
+    "Lugo": "27", "Madrid": "28", "Málaga": "29", "Murcia": "30", "Navarra": "31",
+    "Ourense": "32", "Asturias": "33", "Palencia": "34", "Palmas (Las)": "35",
+    "Pontevedra": "36", "Salamanca": "37", "Santa Cruz de Tenerife": "38",
+    "Cantabria": "39", "Segovia": "40", "Sevilla": "41", "Soria": "42",
+    "Tarragona": "43", "Teruel": "44", "Toledo": "45", "Valencia": "46",
+    "Valladolid": "47", "Bizkaia": "48", "Zamora": "49", "Zaragoza": "50",
+    "Ceuta": "51", "Melilla": "52",
+}
+
 # ── Plantilla Plotly limpia (sin gridlines pesadas) ──────────────────────────
 PLOTLY_TEMPLATE = "plotly_white"
 

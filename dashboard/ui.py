@@ -97,14 +97,23 @@ div[data-testid="stRadio"] > div[role="radiogroup"] > label:has(input:checked) p
 
 /* Tarjetas KPI: se estiliza el contenedor con borde que envuelve cada st.metric.
    Hover con leve elevación para reforzar la jerarquía de "tarjeta". */
-div[data-testid="stVerticalBlockBorderWrapper"]:has([data-testid="stMetric"]) {
+/* Tarjeta KPI: borde uniforme 1px + franja azul de acento con box-shadow INSET.
+   CLAVE — `:not(:has(stVerticalBlockBorderWrapper))`: Streamlit envuelve TODO el
+   bloque principal en un stVerticalBlockBorderWrapper que también contiene métricas;
+   sin el :not, el selector `:has(stMetric)` pintaba el borde/acento azul en ese
+   wrapper GRANDE además de en cada tarjeta → se veía un "doble borde" a la izquierda
+   del contenido. El :not(:has(...)) limita la regla a los wrappers HOJA (los que no
+   contienen otro wrapper), es decir, solo las tarjetas reales. El inset-shadow pinta
+   el acento dentro del borde, sin alterar su geometría (un único borde limpio). */
+div[data-testid="stVerticalBlockBorderWrapper"]:has([data-testid="stMetric"]):not(:has(div[data-testid="stVerticalBlockBorderWrapper"])) {
   background: var(--card); border: 1px solid var(--border) !important;
-  border-left: 4px solid var(--primary) !important; border-radius: 12px;
-  padding: 6px 16px 12px; box-shadow: var(--shadow);
+  border-radius: 12px;
+  padding: 6px 16px 12px;
+  box-shadow: inset 4px 0 0 0 var(--primary), var(--shadow);
   transition: box-shadow .18s ease, transform .18s ease;
 }
-div[data-testid="stVerticalBlockBorderWrapper"]:has([data-testid="stMetric"]):hover {
-  box-shadow: var(--shadow-h); transform: translateY(-2px);
+div[data-testid="stVerticalBlockBorderWrapper"]:has([data-testid="stMetric"]):not(:has(div[data-testid="stVerticalBlockBorderWrapper"])):hover {
+  box-shadow: inset 4px 0 0 0 var(--primary), var(--shadow-h); transform: translateY(-2px);
 }
 [data-testid="stMetricValue"] {
   font-size: 1.85rem; font-weight: 700; color: var(--text);
