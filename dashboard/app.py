@@ -524,6 +524,22 @@ elif pagina == "⚠️ Distribución de Gravedad":
         tabla(df_piv[cols_ord].rename(columns=ETIQUETA_SEVERIDAD).round(2), hide_index=False)
         st.caption(NOTA_BRASIL)
         st.caption(NOTA_ESPANA)
+
+        # Donas de composición intra-país (complementan la barra 100% apilada):
+        # más legibles como parte-todo. Cada dona normaliza sobre su propio país,
+        # así los ceros estructurales (BR sin 'grave', ES sin 'solo daños') quedan
+        # a la vista en lugar de ocultarse en una agregación entre países.
+        st.markdown("**Composición de gravedad por país (dona)**")
+        cols_d = st.columns(len(paises_ord))
+        cmap_sev = {etiqueta_sev(g): color_sev(g) for g in GRAVEDADES}
+        for col_ui, p in zip(cols_d, paises_ord):
+            dp = df_res[df_res["pais"] == p]
+            serie = pd.Series({etiqueta_sev(g): t for g, t in zip(dp["gravedad"], dp["total"])})
+            serie = serie.reindex([etiqueta_sev(g) for g in GRAVEDADES
+                                   if etiqueta_sev(g) in serie.index])
+            with col_ui:
+                st.plotly_chart(charts.dona(serie, colors=cmap_sev, height=300, title=p),
+                                use_container_width=True)
         st.divider()
 
         st.markdown("> ❓ **Q3:** % de siniestros fatales por franja horaria")
@@ -553,6 +569,31 @@ elif pagina == "⚠️ Distribución de Gravedad":
             st.plotly_chart(charts.barras(
                 df_h["pct_fatal"], color=COLOR_SEVERIDAD["fatal"], height=320,
                 x_title="Hora", y_title="% fatales"), use_container_width=True)
+
+        # Radar comparativo por franja horaria (los 3 países a la vez). Agrupa las
+        # 24 horas en 4 franjas y normaliza intra-país (% de cada franja sobre el
+        # total del país) → ejes comparables pese a los volúmenes dispares.
+        FRANJAS = [("Madrugada", range(0, 6)), ("Mañana", range(6, 12)),
+                   ("Tarde", range(12, 18)), ("Noche", range(18, 24))]
+
+        def _franja(h):
+            for nombre, rng in FRANJAS:
+                if int(h) in rng:
+                    return nombre
+            return None
+
+        dfh = df_hora.copy()
+        dfh["franja"] = dfh["hora"].astype(int).apply(_franja)
+        agg = dfh.groupby(["pais", "franja"])["total"].sum().reset_index()
+        agg["pct"] = (agg["total"] / agg.groupby("pais")["total"].transform("sum") * 100).round(2)
+        piv_fr = (agg.pivot_table(index="franja", columns="pais", values="pct", aggfunc="sum")
+                  .reindex([f[0] for f in FRANJAS]).fillna(0))
+        piv_fr = piv_fr[[p for p in PAISES if p in piv_fr.columns]]
+        st.markdown("**Perfil por franja horaria y país (radar)**")
+        st.plotly_chart(charts.radar(piv_fr, ticksuffix="%", height=400),
+                        use_container_width=True)
+        st.caption("% de siniestros del país en cada franja (normalizado intra-país). "
+                   "Brasil: 97,5 % de los registros con hora informada; el resto se excluye.")
         st.divider()
 
         st.markdown("> ❓ **Q4:** % de siniestros y fatales por día de semana")
@@ -587,6 +628,14 @@ elif pagina == "⚠️ Distribución de Gravedad":
             st.plotly_chart(charts.barras(piv_f, color=col_f, height=340,
                 x_title="Día de la semana", y_title="% fatales"),
                 use_container_width=True)
+
+        # Radar del perfil semanal: cada eje un día, cada polígono un país,
+        # normalizado a % intra-país (suma 100 % en los 7 días). Hace visible la
+        # "forma" de la semana (p. ej. concentración en fin de semana) de forma
+        # comparable entre países pese a sus volúmenes muy distintos.
+        st.markdown("**Perfil semanal por país (radar) — % de siniestros del país por día**")
+        st.plotly_chart(charts.radar(piv_t, ticksuffix="%", height=420),
+                        use_container_width=True)
 
     except Exception as e:
         st.error("Error cargando datos.")
@@ -659,6 +708,19 @@ elif pagina == "🚗 Tipos de Siniestro":
                 estilo(fig, title=f"Top {top_n} tipos — {pais_t}",
                        xaxis_title="% del total de siniestros con tipo", yaxis_title="", height=440)
                 st.plotly_chart(fig, use_container_width=True)
+
+                # Dona de composición tipológica (top-6 + 'otros'): parte-todo
+                # intra-país. La barra ordena y compara; la dona muestra qué
+                # fracción del total concentra cada tipo (y cuánto queda en la cola).
+                full = df_tipo[df_tipo["pais"] == pais_t].copy()
+                full["etiqueta"] = full["tipo_accidente"].apply(lambda t: etiqueta_tipo(pais_t, t))
+                full = full.sort_values("total", ascending=False)
+                serie_t = pd.Series({r["etiqueta"]: r["total"] for _, r in full.head(6).iterrows()})
+                otros = int(full["total"].iloc[6:].sum())
+                if otros > 0:
+                    serie_t["Otros"] = otros
+                st.plotly_chart(charts.dona(serie_t, height=380, legend_bottom=False,
+                    title=f"Composición tipológica — {pais_t}"), use_container_width=True)
 
             tabla(d[["etiqueta", "total", "pct", "pct_fatal"]].rename(columns={
                 "etiqueta": "Tipo", "total": "Total", "pct": "% del total", "pct_fatal": "% fatal"

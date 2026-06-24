@@ -122,6 +122,72 @@ def _barra(fig, cats, vals, *, name, color, horizontal, showlegend, text):
             hovertemplate=f"<b>%{{x}}</b><br>{name}: %{{y:,.2f}}<extra></extra>", **common))
 
 
+def _rgba(hex_color, alpha):
+    """#RRGGBB → 'rgba(r,g,b,a)' (para rellenos translúcidos del radar)."""
+    h = str(hex_color).lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def dona(data, *, colors=None, height=320, hole=0.55, legend_bottom=True, **kw):
+    """Dona (pie con agujero) para composición PARTE-TODO de UNA variable
+    categórica con pocas tajadas. `data` = Serie (índice = categorías, valor =
+    conteo o %) o dict. `colors` se resuelve como en `barras` (str | lista |
+    dict por nombre | None). Plotly calcula el % sobre los valores; el hover
+    muestra valor absoluto + %. `legend_bottom=False` pone la leyenda a la
+    derecha (útil con etiquetas largas, p. ej. tipos de siniestro).
+    """
+    s = data if isinstance(data, pd.Series) else pd.Series(data)
+    labels = [str(i) for i in s.index]
+    vals = [float(v) for v in s.values]
+    cmap = _colores(labels, colors)
+    fig = go.Figure(go.Pie(
+        labels=labels, values=vals, hole=hole, sort=False, direction="clockwise",
+        marker=dict(colors=[cmap[ll] for ll in labels],
+                    line=dict(color="#FFFFFF", width=1.5)),
+        textinfo="percent", textfont=dict(size=12),
+        hovertemplate="<b>%{label}</b><br>%{value:,.0f} (%{percent})<extra></extra>"))
+    leg = (dict(orientation="h", yanchor="top", y=-0.04, xanchor="center", x=0.5)
+           if legend_bottom else
+           dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.0))
+    estilizar(fig, height=height, showlegend=True, legend=leg, **kw)
+    return fig
+
+
+def radar(data, *, color=None, height=380, range_max=None, ticksuffix="",
+          fill=True, **kw):
+    """Radar / 'tela de araña' (Scatterpolar) para comparar varias SERIES sobre
+    los mismos ejes cuantitativos comparables. `data` = DataFrame: índice = ejes
+    (categorías, p. ej. días), columnas = series (p. ej. países). Cierra el
+    polígono repitiendo el primer eje. `color` se resuelve como en `barras` (por
+    país si las columnas son países). Solo tiene sentido con ejes en la MISMA
+    unidad/escala (p. ej. % intra-país).
+    """
+    df = _df(data)
+    cmap = _colores(df.columns, color)
+    ejes = [str(i) for i in df.index]
+    theta = ejes + ejes[:1]                      # cerrar el anillo
+    fig = go.Figure()
+    for col in df.columns:
+        r = [float(v) for v in df[col].tolist()]
+        c = cmap[str(col)]
+        fig.add_trace(go.Scatterpolar(
+            r=r + r[:1], theta=theta, name=str(col),
+            fill="toself" if fill else None,
+            fillcolor=_rgba(c, 0.12) if fill else None,
+            line=dict(color=c, width=2.4), marker=dict(size=5),
+            hovertemplate="%{theta}<br>" + str(col) + ": %{r:,.2f}"
+                          + ticksuffix + "<extra></extra>"))
+    estilizar(fig, height=height, showlegend=df.shape[1] > 1, **kw)
+    fig.update_layout(polar=dict(
+        bgcolor="rgba(0,0,0,0)",
+        radialaxis=dict(visible=True, gridcolor=GRID, linecolor="#E5E9F0",
+                        ticksuffix=ticksuffix,
+                        range=[0, range_max] if range_max else None),
+        angularaxis=dict(gridcolor=GRID, linecolor="#E5E9F0")))
+    return fig
+
+
 def lineas(data, *, color=None, height=360, x_title="", y_title="", markers=True, **kw):
     """Figura de líneas estilizada que reemplaza a `st.line_chart`.
 
