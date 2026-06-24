@@ -3,7 +3,7 @@ extractor.py — Extracción de datos
 Proyecto LIDIA · Grupo 04 · UTEC ITR Norte
 
 Archivos esperados en RAW_PATH:
-  Uruguay: uru_siniestros_unificado.csv       (sep=',',  encoding='latin-1')
+  Uruguay: uru_siniestros_unificado.csv       (sep=',',  encoding='utf-8')
   Brasil:  Acidentes_DadosAbertos_20260412_Brasil.csv (sep=';', encoding='latin-1') — 2.5 GB
   España:  espana_unificado.csv               (sep=',',  encoding='latin-1')
 
@@ -35,14 +35,28 @@ logging.basicConfig(
 def extraer_uruguay():
     """
     Lee uru_siniestros_unificado.csv.
-    Encoding latin-1 (el CSV tiene caracteres especiales del español).
+    Encoding UTF-8 (el archivo de UNASEV es UTF-8 real: p. ej. "COLISIÓN" son los
+    bytes C3 93). Leerlo como latin-1 producía doble codificación / mojibake en
+    `tipo_accidente` y `municipio` (ej. "COLISIÃ\x93N"). Se prueba la cadena
+    UTF-8-sig → UTF-8 → latin-1 (convención CLAUDE.md §8) por robustez; el último
+    eslabón evita abortar si un archivo viniera en latin-1.
     La fecha viene en formato mixto M/D/YYYY — el transformer la parsea.
     ETL_MAX_ROWS limita filas para pruebas locales (0 = sin límite).
     """
     try:
         path = f'{RAW_PATH}/uru_siniestros_unificado.csv'
         max_rows = ETL_MAX_ROWS or None
-        df = pd.read_csv(path, encoding='latin-1', sep=',', low_memory=False, nrows=max_rows)
+        for enc in ('utf-8-sig', 'utf-8', 'latin-1'):
+            try:
+                df = pd.read_csv(path, encoding=enc, sep=',',
+                                 low_memory=False, nrows=max_rows)
+                logging.info(f"[EXTRACT] Uruguay: leído con encoding '{enc}'")
+                break
+            except UnicodeDecodeError:
+                logging.warning(f"[EXTRACT] Uruguay: '{enc}' falló, probando siguiente")
+        else:
+            raise UnicodeDecodeError(
+                'utf-8', b'', 0, 1, 'ningún encoding de la cadena pudo leer el CSV de Uruguay')
         df['pais'] = 'Uruguay'
         logging.info(f"[EXTRACT] Uruguay: {len(df)} registros, {df.shape[1]} columnas")
         print(f"✅ Uruguay: {len(df):,} registros | {df.shape[1]} columnas")
