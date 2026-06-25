@@ -71,6 +71,28 @@ REGION_A_COD_INE = {
     "Ceuta": "51", "Melilla": "52",
 }
 
+# ── Brasil: UF (sigla del estado) → macro-región del DW ──────────────────────
+# El ETL (transformer.UF_REGIAO) colapsa el estado/UF en una de las 5 macro-regiones
+# oficiales del IBGE, así que el almacén SOLO guarda `region` a ese nivel (no los 27
+# estados). El choropleth de Brasil usa un GeoJSON de estados (id = properties.sigla)
+# y pinta cada estado con el total de SU macro-región: el mapa se ve a nivel estatal
+# pero el dato es regional (limitación documentada en la página y el informe).
+BR_UF_A_REGION = {
+    "AC": "Norte", "AM": "Norte", "AP": "Norte", "PA": "Norte",
+    "RO": "Norte", "RR": "Norte", "TO": "Norte",
+    "AL": "Nordeste", "BA": "Nordeste", "CE": "Nordeste", "MA": "Nordeste",
+    "PB": "Nordeste", "PE": "Nordeste", "PI": "Nordeste", "RN": "Nordeste", "SE": "Nordeste",
+    "DF": "Centro-Oeste", "GO": "Centro-Oeste", "MS": "Centro-Oeste", "MT": "Centro-Oeste",
+    "ES": "Sudeste", "MG": "Sudeste", "RJ": "Sudeste", "SP": "Sudeste",
+    "PR": "Sul", "RS": "Sul", "SC": "Sul",
+}
+
+# ── Escala secuencial del mapa de calor, teñida por identidad de país ────────
+# Cada coropleta usa una rampa ColorBrewer que evoca el color de país de COLOR_PAIS
+# (UY celeste → Blues · BR verde → Greens · ES magenta → Purples). Refuerza la
+# identidad cromática del tablero sin perder la lectura "más intenso = más volumen".
+ESCALA_MAPA_PAIS = {"Uruguay": "Blues", "Brasil": "Greens", "España": "Purples"}
+
 # ── Plantilla Plotly limpia (sin gridlines pesadas) ──────────────────────────
 PLOTLY_TEMPLATE = "plotly_white"
 
@@ -120,6 +142,17 @@ def colores_sev(claves):
 def etiquetas_sev(claves):
     """Lista de etiquetas homologadas en el orden de las claves dadas."""
     return [etiqueta_sev(g) for g in claves]
+
+
+def fold_nombre(s):
+    """Normaliza un nombre para hacer match laxo: sin acentos, MAYÚSCULAS y sin
+    espacios en los extremos. Usado para casar `region` de la BD (p. ej. la BD trae
+    ' MONTEVIDEO', 'PAYSANDU' sin tilde) contra el nombre del GeoJSON ('Montevideo',
+    'Paysandú') por su forma canónica. Puro: no depende de streamlit."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(s))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return s.strip().upper()
 
 
 def hex_to_rgb(h, alpha=None):

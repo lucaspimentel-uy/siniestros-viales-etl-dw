@@ -143,6 +143,18 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has([data-testid="stMetric"]):no
   border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow);
 }
 
+/* Pestañas (st.tabs): tipografía Inter + acento institucional en la activa.
+   Selectores baseweb: si una versión de Streamlit no los expone, la regla
+   simplemente no aplica (CSS no-match = sin efecto), nunca rompe la página. */
+div[data-testid="stTabs"] button[data-baseweb="tab"] {
+  font-family: 'Inter', sans-serif; font-weight: 600; font-size: .84rem;
+  color: var(--muted); letter-spacing: .1px;
+}
+div[data-testid="stTabs"] button[data-baseweb="tab"]:hover { color: var(--text); }
+div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] { color: var(--primary); }
+div[data-testid="stTabs"] div[data-baseweb="tab-highlight"] { background: var(--primary); }
+div[data-testid="stTabs"] div[data-baseweb="tab-border"] { background: var(--grid); }
+
 /* Jerarquía tipográfica de subtítulos de sección */
 .block-container h2 { color: var(--text); font-weight: 700; letter-spacing: -.01em; }
 .block-container h3 {

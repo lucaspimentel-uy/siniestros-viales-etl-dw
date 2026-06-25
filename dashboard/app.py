@@ -46,10 +46,10 @@ from config import (
     MONGO_DB, get_mongo_client,
 )
 from constants import (  # fuente única de verdad visual (ver dashboard/constants.py)
-    GRAVEDADES, POBLACION, PAISES, REGION_A_COD_INE,
+    GRAVEDADES, POBLACION, PAISES, REGION_A_COD_INE, BR_UF_A_REGION, ESCALA_MAPA_PAIS,
     COLOR_SEVERIDAD, COLOR_PAIS, ETIQUETA_SEVERIDAD,
     NOTA_BRASIL, NOTA_ESPANA, NOTA_GEO, NOTA_RENAEST_2018, NOTA_COVID, FUENTE,
-    etiqueta_sev, color_sev, colores_sev,
+    etiqueta_sev, color_sev, colores_sev, fold_nombre,
     color_sev_rgb, fmt_int, fmt_num, fmt_pct,
 )
 import ui  # capa de shell visual (CSS, hero, navbar, footer)
@@ -94,15 +94,93 @@ def query(sql, params=None):
         return pd.read_sql(text(sql), conn, params=params or {})
 
 @st.cache_data(show_spinner=False)
-def geojson_espana():
-    """Carga (una sola vez) el GeoJSON de provincias de España para el choropleth.
-
-    El archivo se empaqueta en la imagen (dashboard/assets/). Las features se
-    identifican por `properties.cod_prov` (código INE), no por nombre — ver
-    constants.REGION_A_COD_INE."""
-    ruta = _HERE / "assets" / "es_provincias.geojson"
-    with open(ruta, encoding="utf-8") as fh:
+def _geojson(nombre):
+    """Carga (una sola vez) un GeoJSON empaquetado en dashboard/assets/."""
+    with open(_HERE / "assets" / nombre, encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def geojson_espana():
+    """GeoJSON de provincias de España. Features por `properties.cod_prov` (INE)."""
+    return _geojson("es_provincias.geojson")
+
+
+def geojson_uruguay():
+    """GeoJSON de departamentos de Uruguay (geoBoundaries ADM1, 19 features).
+
+    Devuelve `(geojson, idx)` donde `idx` mapea el nombre normalizado (sin acentos,
+    MAYÚSCULAS) → `properties.shapeName` exacto, el id que usa el choropleth. La BD
+    trae la región como ' MONTEVIDEO'/'PAYSANDU' (sin tilde), por eso el match es por
+    forma canónica (ver constants.fold_nombre)."""
+    gj = _geojson("uy_departamentos.geojson")
+    idx = {fold_nombre(f["properties"]["shapeName"]): f["properties"]["shapeName"]
+           for f in gj["features"]}
+    return gj, idx
+
+
+def geojson_brasil():
+    """GeoJSON de estados de Brasil (27 features). Id = `properties.sigla` (UF)."""
+    return _geojson("br_estados.geojson")
+
+
+def _ticks_125(lo, hi):
+    """Valores 'lindos' (1-2-5 × 10^k) dentro de [lo, hi] para rotular la colorbar
+    logarítmica con números reales (2.000 · 5.000 · 10.000 …) en vez de log10."""
+    import math
+    lo, hi = max(float(lo), 1.0), float(hi)
+    ticks, e = [], int(math.floor(math.log10(lo)))
+    while 10 ** e <= hi * 1.5:
+        for m in (1, 2, 5):
+            v = m * 10 ** e
+            if lo * 0.7 <= v <= hi * 1.3:
+                ticks.append(v)
+        e += 1
+    return ticks or [round(lo), round(hi)]
+
+
+def coropleta(d, geojson, *, locations, featureidkey, hover_name, hover_data,
+              color="total", color_scale="Reds", titulo_barra="Siniestros",
+              height=540, log_color=True):
+    """Choropleth (mapa de calor por área) con el look unificado del dashboard.
+
+    Fuente única de estilo de los 3 mapas de calor (UY · BR · ES): escala secuencial
+    `color_scale` (más volumen = color más intenso; ver constants.ESCALA_MAPA_PAIS),
+    bordes blancos finos, colorbar compacta y separadores es-UY.
+
+    **Escala LOGARÍTMICA por defecto** (`log_color=True`): el volumen de siniestros por
+    área es muy sesgado (un outlier —Montevideo, Madrid, São Paulo— multiplica por ~20 al
+    resto). En escala lineal eso aplasta a casi todas las áreas en un mismo tono pálido
+    (16/19 departamentos de UY caían bajo el 17 % de la rampa). Coloreando por log10 el
+    contraste se reparte; el hover y la colorbar siguen mostrando los **valores reales**.
+    `d` ya debe traer la columna `locations` casada al GeoJSON."""
+    import math
+    import plotly.express as px
+    d = d.copy()
+    color_field = color
+    if log_color:
+        d["_logc"] = d[color].clip(lower=1).map(lambda v: math.log10(v))
+        color_field = "_logc"
+        hover_data = {**hover_data, "_logc": False}   # ocultar el log del tooltip
+    fig = px.choropleth(
+        d, geojson=geojson, locations=locations, featureidkey=featureidkey,
+        color=color_field, color_continuous_scale=color_scale, hover_name=hover_name,
+        hover_data=hover_data,
+        labels={"total": "Siniestros", "fatales": "Fatales", "pct_fatal": "% fatal",
+                "region": "Región", "estado": "Estado"})
+    fig.update_geos(fitbounds="locations", visible=False)
+    fig.update_traces(marker_line_color="white", marker_line_width=0.6)
+    cbar = dict(title=titulo_barra, thickness=12, len=0.78, outlinewidth=0, ticks="outside")
+    if log_color:
+        tv = _ticks_125(d[color].min(), d[color].max())
+        cbar.update(tickvals=[math.log10(t) for t in tv], ticktext=[fmt_int(t) for t in tv])
+    else:
+        cbar.update(tickformat=",.0f")
+    fig.update_layout(
+        margin=dict(l=0, r=0, t=10, b=0), height=height, separators=",.",
+        dragmode=False, coloraxis_colorbar=cbar,
+        font=dict(family="Inter, 'Segoe UI', sans-serif", color="#1F2937"),
+        geo=dict(bgcolor="rgba(0,0,0,0)"))
+    return fig
 
 def tasa(df, col, nuevo):
     if "pais" in df.columns:
@@ -345,6 +423,21 @@ elif pagina == "📈 Evolución Temporal":
         """)
         df_evol["tasa_100k"] = df_evol.apply(
             lambda r: round(r["total"] / POBLACION.get(r["pais"], 1) * 100000, 2), axis=1)
+
+        # Marcador-resumen: tasa /100k del último año comparable (2024) por país, con
+        # Δ vs 2023 (inverse: bajar la tasa = verde). Reutiliza df_evol (sin consulta extra).
+        st.markdown("**Tasa de siniestros / 100k hab. — último año comparable (2024)**")
+        kc = st.columns(len(PAISES), gap="medium")
+        for col_ui, p in zip(kc, PAISES):
+            sub = df_evol[df_evol["pais"] == p]
+            a = sub.loc[sub["anio"] == 2024, "tasa_100k"]
+            b = sub.loc[sub["anio"] == 2023, "tasa_100k"]
+            if not a.empty:
+                delta = round(float(a.iloc[0]) - float(b.iloc[0]), 1) if not b.empty else None
+                kpi(col_ui, p, f"{fmt_num(float(a.iloc[0]), 1)} /100k", delta=delta, icon="📈",
+                    help="Δ vs 2023 en puntos /100k (verde = baja la tasa)")
+        st.divider()
+
         piv_evol = df_evol.pivot(index="anio", columns="pais", values="tasa_100k")
         fig_q1 = go.Figure()
         for p in [c for c in PAISES if c in piv_evol.columns]:
@@ -428,6 +521,18 @@ elif pagina == "🌍 Comparativa por País":
         """)
         df_mort = tasa(df_mort, "fatales", "fatales_100k")
         df_mort = tasa(df_mort, "total",   "siniestros_100k")
+
+        # Marcador-resumen: % fatal por país (uno por columna, paralelo a COVID/WHO).
+        kc = st.columns(len(PAISES), gap="medium")
+        for col_ui, p in zip(kc, PAISES):
+            fila = df_mort[df_mort["pais"] == p]
+            if not fila.empty:
+                r = fila.iloc[0]
+                kpi(col_ui, p, fmt_pct(r["pct_fatal"], 2), icon="⚠️",
+                    help=f"{fmt_num(r['fatales_100k'], 2)} fatales/100k · "
+                         f"{fmt_int(r['total'])} siniestros (2018–2025)")
+        st.divider()
+
         c1, c2 = st.columns(2)
         with c1:
             st.subheader("% Fatal por país")
@@ -509,6 +614,14 @@ elif pagina == "⚠️ Distribución de Gravedad":
         df_piv = df_res.pivot_table(index="pais", columns="gravedad", values="pct", aggfunc="sum").fillna(0)
         cols_ord = [c for c in GRAVEDADES if c in df_piv.columns]
         paises_ord = [p for p in PAISES if p in df_piv.index]
+
+        # Marcador-resumen: % fatal por país (headline antes del desglose detallado).
+        kc = st.columns(len(paises_ord), gap="medium")
+        for col_ui, p in zip(kc, paises_ord):
+            pf = float(df_piv.loc[p, "fatal"]) if "fatal" in df_piv.columns else 0.0
+            kpi(col_ui, p, fmt_pct(pf, 2), icon="⚠️",
+                help=f"{fmt_int(totales[p])} siniestros con gravedad informada")
+        st.divider()
 
         # Barras 100 % normalizadas intra-país (apiladas por proporción, nunca absolutas).
         fig_grav = go.Figure()
@@ -750,18 +863,18 @@ elif pagina == "🚗 Tipos de Siniestro":
 # ══════════════════════════════════════════════════════════════════════════
 elif pagina == "🗺️ Distribución Geográfica":
     header("🗺️ Distribución Geográfica",
-           "Q6 — top regiones y mapa de puntos por gravedad (% sobre el total del país)")
+           "Q6 — top regiones, mapa de calor por área y mapa de puntos por gravedad")
 
     try:
         import pydeck as pdk
 
-        st.warning(NOTA_GEO)
-        st.markdown("> ❓ **Q6:** Top regiones con más siniestros fatales")
         col1, col2 = st.columns([2, 1])
         with col1:
             pais_geo = st.selectbox("País", PAISES, key="pais_sel")
         with col2:
-            anio_geo = st.selectbox("Año", list(range(2025, 2017, -1)))
+            anio_geo = st.selectbox("Año", list(range(2025, 2017, -1)),
+                                    help="Solo aplica al mapa de puntos; el mapa de "
+                                         "calor agrega toda la serie 2018–2025.")
 
         df_region = query("""
             SELECT region, total, fatal AS fatales,
@@ -772,6 +885,26 @@ elif pagina == "🗺️ Distribución Geográfica":
             ORDER BY total DESC LIMIT 20
         """, params={"pais": pais_geo})
 
+        # KPIs de país (toda la serie): dan contexto a las barras y los mapas.
+        df_pais = query("""
+            SELECT COUNT(*) AS regiones, SUM(total) AS total, SUM(fatal) AS fatales
+            FROM proyecto.mv_acc_region_pais WHERE pais = :pais
+        """, params={"pais": pais_geo})
+        if not df_pais.empty and df_pais.loc[0, "total"]:
+            r = df_pais.iloc[0]
+            tot_p, fat_p, n_reg = int(r["total"]), int(r["fatales"]), int(r["regiones"])
+            top = df_region.iloc[0]
+            etq_reg = {"Uruguay": "Departamentos", "Brasil": "Macro-regiones",
+                       "España": "Provincias"}.get(pais_geo, "Regiones")
+            k1, k2, k3, k4 = st.columns(4, gap="medium")
+            kpi(k1, f"Siniestros · {pais_geo}", fmt_int(tot_p), icon="🚗")
+            kpi(k2, "% Fatal", fmt_pct(fat_p / tot_p * 100, 2), icon="⚠️")
+            kpi(k3, etq_reg, fmt_int(n_reg), icon="🗺️")
+            kpi(k4, "Región líder", str(top["region"]).strip().title(), icon="📍",
+                help=f"{fmt_pct(top['pct_total'], 1)} del total del país")
+
+        st.divider()
+        st.markdown("> ❓ **Q6:** Top regiones con más siniestros fatales")
         c1, c2 = st.columns(2)
         with c1:
             st.subheader("% del total de siniestros")
@@ -791,88 +924,134 @@ elif pagina == "🗺️ Distribución Geográfica":
         }), resaltar="max", col_resaltada="% Fatal")
 
         st.divider()
-        st.subheader("Mapa de siniestros")
+        st.subheader("🗺️ Mapa de distribución")
 
         if pais_geo == "España":
-            # España no tiene coordenadas a nivel de evento (la ubicación se deriva de
-            # centroides de provincia) → en vez del mapa de puntos, un CHOROPLETH por
-            # provincia: cada provincia se pinta según su volumen de siniestros
-            # (más siniestros = rojo más fuerte). Match por código INE (cod_prov).
-            import plotly.express as px
-            # Todos los años (2018–2024): consistente con las barras Q6 de arriba
-            # (misma matview) y robusto al selector de año (España no publica 2025).
-            df_prov = query("""
+            # España deriva la ubicación de centroides de provincia (sin coordenadas a
+            # nivel de evento) → solo dispone de MAPA DE CALOR por provincia (choropleth):
+            # cada provincia se pinta según su volumen. Match por código INE (cod_prov).
+            st.caption("España deriva la ubicación de **centroides de provincia** (sin "
+                       "coordenadas a nivel de evento), por eso solo dispone de **mapa de "
+                       "calor** por provincia.")
+            df_es = query("""
                 SELECT region, total, fatal AS fatales
-                FROM proyecto.mv_acc_region_pais
-                WHERE pais = 'España'
+                FROM proyecto.mv_acc_region_pais WHERE pais = 'España'
             """)
-
-            if df_prov.empty:
+            if df_es.empty:
                 st.info("Sin datos de provincias de España.")
             else:
-                df_prov["cod"] = df_prov["region"].map(REGION_A_COD_INE)
-                df_prov["pct_fatal"] = (df_prov["fatales"] / df_prov["total"] * 100).round(2)
-                sin_cod = df_prov[df_prov["cod"].isna()]["region"].tolist()
-                df_prov = df_prov.dropna(subset=["cod"])
-                fig_es = px.choropleth(
-                    df_prov, geojson=geojson_espana(), locations="cod",
-                    featureidkey="properties.cod_prov", color="total",
-                    color_continuous_scale="Reds", hover_name="region",
-                    hover_data={"cod": False, "total": ":,", "fatales": ":,", "pct_fatal": ":.2f"},
-                    labels={"total": "Siniestros", "fatales": "Fatales", "pct_fatal": "% fatal"})
-                fig_es.update_geos(fitbounds="locations", visible=False)
-                fig_es.update_traces(marker_line_color="white", marker_line_width=0.5)
-                fig_es.update_layout(
-                    margin=dict(l=0, r=0, t=10, b=0), height=540, separators=",.",
-                    coloraxis_colorbar=dict(title="Siniestros"),
-                    font=dict(family="Inter, 'Segoe UI', sans-serif", color="#1F2937"))
-                st.plotly_chart(fig_es, use_container_width=True)
-                st.caption(f"Choropleth por provincia — {fmt_int(int(df_prov['total'].sum()))} "
-                           f"siniestros de España (2018–2024) por provincia "
-                           f"(color = volumen; más rojo = más siniestros).")
+                df_es["cod"] = df_es["region"].map(REGION_A_COD_INE)
+                df_es["pct_fatal"] = (df_es["fatales"] / df_es["total"] * 100).round(2)
+                sin_cod = df_es[df_es["cod"].isna()]["region"].tolist()
+                df_es = df_es.dropna(subset=["cod"])
+                st.plotly_chart(coropleta(
+                    df_es, geojson_espana(), locations="cod",
+                    featureidkey="properties.cod_prov", hover_name="region",
+                    color_scale=ESCALA_MAPA_PAIS["España"],
+                    hover_data={"cod": False, "total": ":,", "fatales": ":,",
+                                "pct_fatal": ":.2f"}), use_container_width=True)
+                st.caption(f"Mapa de calor por provincia — {fmt_int(int(df_es['total'].sum()))} "
+                           f"siniestros de España (2018–2024). Color = volumen en "
+                           f"**escala logarítmica** (más intenso = más siniestros).")
                 if sin_cod:
                     st.caption("⚠️ Provincias sin mapear al GeoJSON: " + ", ".join(sin_cod))
         else:
-            COLOR_MAP = {g: color_sev_rgb(g, 200) for g in GRAVEDADES}
-            df_mapa = query("""
-                SELECT a.latitud, a.longitud, a.gravedad, a.fecha::text AS fecha
-                FROM proyecto.accidentes a
-                JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
-                WHERE u.pais = :pais
-                  AND EXTRACT(YEAR FROM a.fecha) = :anio
-                  AND a.latitud IS NOT NULL AND a.longitud IS NOT NULL
-                  AND a.latitud BETWEEN -60 AND 60
-                  AND a.longitud BETWEEN -90 AND 20
-                LIMIT 50000
-            """, params={"pais": pais_geo, "anio": anio_geo})
+            # Uruguay y Brasil SÍ tienen coordenadas a nivel de evento → switch entre
+            # mapa de calor (choropleth por área) y mapa de puntos (coordenadas exactas
+            # coloreadas por gravedad). El switch usa st.radio (estilizado como pills por
+            # el CSS global) — disponible en streamlit 1.35 (a diferencia de
+            # st.segmented_control). Por defecto el mapa de calor: más liviano y legible.
+            modo = st.radio(
+                "Tipo de mapa",
+                ["🔥 Mapa de calor (por región)", "📍 Puntos (coordenadas exactas)"],
+                horizontal=True, key="geo_modo_mapa", label_visibility="collapsed")
 
-            if df_mapa.empty:
-                st.info(f"**Sin registros georreferenciados para {pais_geo} en {anio_geo}.**")
+            if modo.startswith("🔥") and pais_geo == "Uruguay":
+                gj, idx = geojson_uruguay()
+                d = df_region.copy()
+                d["match"] = d["region"].map(lambda x: idx.get(fold_nombre(x)))
+                sin = d[d["match"].isna()]["region"].tolist()
+                d = d.dropna(subset=["match"]).copy()
+                d["region"] = d["region"].str.strip().str.title()
+                st.plotly_chart(coropleta(
+                    d, gj, locations="match", featureidkey="properties.shapeName",
+                    hover_name="region", color_scale=ESCALA_MAPA_PAIS["Uruguay"],
+                    hover_data={"match": False, "total": ":,", "fatales": ":,",
+                                "pct_fatal": ":.2f"}), use_container_width=True)
+                st.caption(f"Mapa de calor por **departamento** — "
+                           f"{fmt_int(int(d['total'].sum()))} siniestros de Uruguay "
+                           f"(2018–2025). Color = volumen en **escala logarítmica** "
+                           f"(más intenso = más siniestros; Montevideo concentra el volumen).")
+                if sin:
+                    st.caption("⚠️ Departamentos sin mapear: " + ", ".join(sin))
+
+            elif modo.startswith("🔥"):   # Brasil
+                gj = geojson_brasil()
+                reg = df_region.set_index("region")   # 5 macro-regiones del DW
+                filas = [{"sigla": f["properties"]["sigla"], "estado": f["properties"]["name"],
+                          "region": BR_UF_A_REGION.get(f["properties"]["sigla"]),
+                          "total": int(reg.loc[BR_UF_A_REGION[f["properties"]["sigla"]], "total"]),
+                          "fatales": int(reg.loc[BR_UF_A_REGION[f["properties"]["sigla"]], "fatales"]),
+                          "pct_fatal": float(reg.loc[BR_UF_A_REGION[f["properties"]["sigla"]], "pct_fatal"])}
+                         for f in gj["features"]
+                         if BR_UF_A_REGION.get(f["properties"]["sigla"]) in reg.index]
+                d = pd.DataFrame(filas)
+                st.plotly_chart(coropleta(
+                    d, gj, locations="sigla", featureidkey="properties.sigla",
+                    hover_name="estado", color_scale=ESCALA_MAPA_PAIS["Brasil"],
+                    hover_data={"sigla": False, "region": True, "total": ":,",
+                                "fatales": ":,", "pct_fatal": ":.2f"},
+                    titulo_barra="Siniestros (región)"), use_container_width=True)
+                st.caption("Mapa de calor de Brasil **agregado a nivel macro-región**: "
+                           "RENAEST guarda la UF colapsada en las 5 regiones del IBGE, así "
+                           "que cada estado se pinta con el total de **su** macro-región "
+                           "(Sudeste · Sul · Centro-Oeste · Nordeste · Norte). El detalle "
+                           "por estado no está en el almacén (limitación del ETL).")
+
             else:
-                st.caption(f"Mostrando {fmt_int(len(df_mapa))} siniestros de {pais_geo} en {anio_geo} "
-                           f"(muestra de hasta 50.000 puntos).")
-                df_mapa["gravedad"] = df_mapa["gravedad"].fillna("s/d")
-                df_mapa["grav_lbl"] = df_mapa["gravedad"].apply(lambda v: etiqueta_sev(v) if v != "s/d" else "Sin dato")
-                df_mapa["color"] = df_mapa["gravedad"].apply(
-                    lambda v: COLOR_MAP.get(v, [46, 117, 182, 180]))
-                df_mapa = df_mapa.rename(columns={"latitud": "lat", "longitud": "lon"})
+                # Mapa de puntos por gravedad (coordenadas exactas) — UY 100 % y BR ~34 %.
+                COLOR_MAP = {g: color_sev_rgb(g, 200) for g in GRAVEDADES}
+                df_mapa = query("""
+                    SELECT a.latitud, a.longitud, a.gravedad, a.fecha::text AS fecha
+                    FROM proyecto.accidentes a
+                    JOIN proyecto.ubicacion u ON a.id_ubicacion = u.id_ubicacion
+                    WHERE u.pais = :pais
+                      AND EXTRACT(YEAR FROM a.fecha) = :anio
+                      AND a.latitud IS NOT NULL AND a.longitud IS NOT NULL
+                      AND a.latitud BETWEEN -60 AND 60
+                      AND a.longitud BETWEEN -90 AND 20
+                    LIMIT 50000
+                """, params={"pais": pais_geo, "anio": anio_geo})
 
-                centros = {
-                    "Uruguay": {"lat": -32.5, "lon": -56.0, "zoom": 6},
-                    "Brasil":  {"lat": -15.0, "lon": -50.0, "zoom": 4},
-                }
-                centro = centros.get(pais_geo, centros["Uruguay"])
-                st.pydeck_chart(pdk.Deck(
-                    layers=[pdk.Layer("ScatterplotLayer", data=df_mapa,
-                        get_position="[lon, lat]", get_color="color",
-                        get_radius=3000, pickable=True, opacity=0.8)],
-                    initial_view_state=pdk.ViewState(
-                        latitude=centro["lat"], longitude=centro["lon"],
-                        zoom=centro["zoom"], pitch=0),
-                    tooltip={"text": "Gravedad: {grav_lbl}\nFecha: {fecha}"},
-                    map_style="road",
-                ))
-                leyenda_severidad(sin_dato=True)
+                if df_mapa.empty:
+                    st.info(f"**Sin registros georreferenciados para {pais_geo} en {anio_geo}.** "
+                            "Probá otro año o cambiá al mapa de calor (toda la serie).")
+                else:
+                    st.caption(f"Mostrando {fmt_int(len(df_mapa))} siniestros de {pais_geo} en "
+                               f"{anio_geo} (muestra de hasta 50.000 puntos).")
+                    df_mapa["gravedad"] = df_mapa["gravedad"].fillna("s/d")
+                    df_mapa["grav_lbl"] = df_mapa["gravedad"].apply(
+                        lambda v: etiqueta_sev(v) if v != "s/d" else "Sin dato")
+                    df_mapa["color"] = df_mapa["gravedad"].apply(
+                        lambda v: COLOR_MAP.get(v, [46, 117, 182, 180]))
+                    df_mapa = df_mapa.rename(columns={"latitud": "lat", "longitud": "lon"})
+
+                    centros = {
+                        "Uruguay": {"lat": -32.5, "lon": -56.0, "zoom": 6},
+                        "Brasil":  {"lat": -15.0, "lon": -50.0, "zoom": 4},
+                    }
+                    centro = centros.get(pais_geo, centros["Uruguay"])
+                    st.pydeck_chart(pdk.Deck(
+                        layers=[pdk.Layer("ScatterplotLayer", data=df_mapa,
+                            get_position="[lon, lat]", get_color="color",
+                            get_radius=3000, pickable=True, opacity=0.8)],
+                        initial_view_state=pdk.ViewState(
+                            latitude=centro["lat"], longitude=centro["lon"],
+                            zoom=centro["zoom"], pitch=0),
+                        tooltip={"text": "Gravedad: {grav_lbl}\nFecha: {fecha}"},
+                        map_style="road",
+                    ))
+                    leyenda_severidad(sin_dato=True)
         st.caption(FUENTE + "  \n" + NOTA_GEO)
 
     except Exception as e:
@@ -1249,7 +1428,7 @@ elif pagina == "🗄️ Consulta MongoDB":
     import pydeck as pdk
 
     header("🗄️ Consulta NoSQL — MongoDB",
-           "Aggregation Framework: 7 pipelines (P1–P7) sobre la colección accidentes (Q1–Q9)")
+           "Análisis sobre la colección documental `accidentes` (Q1 · Q3–Q7 · Q9)")
 
     try:
         db  = get_mongo()[MONGO_DB]
@@ -1259,9 +1438,8 @@ elif pagina == "🗄️ Consulta MongoDB":
         k1, k2 = st.columns([1, 3], gap="medium")
         kpi(k1, "Documentos (NoSQL)", fmt_int(total_mongo), icon="🗄️")
         with k2:
-            st.info("Cada pestaña ejecuta un pipeline distinto del **aggregation framework** "
-                    "(MongoDB, Inc., 2024); las operaciones se resuelven en el motor documental "
-                    "(sin extraer datos al cliente). Resultados cacheados (TTL 1 h).")
+            st.info("Cada pestaña responde una pregunta analítica sobre la colección "
+                    "documental de MongoDB. Resultados cacheados (TTL 1 h).")
 
         tabs = st.tabs([
             "P1 · Volumen", "P2 · Tipos (Q7)", "P3 · Evolución (Q1+Q5)",
@@ -1272,7 +1450,6 @@ elif pagina == "🗄️ Consulta MongoDB":
         # ── P1 — Volumen por país ($group + $sort) ─────────────────────────
         with tabs[0]:
             st.subheader("Distribución de documentos por país")
-            st.caption("Operadores: `$group` + `$sort`")
             p1 = [{"$group": {"_id": "$pais", "total": {"$sum": 1}}}, {"$sort": {"total": -1}}]
             res = mongo_agg("accidentes", p1)
             d = pd.DataFrame([{"pais": r["_id"], "total": r["total"]} for r in res])
@@ -1281,13 +1458,10 @@ elif pagina == "🗄️ Consulta MongoDB":
                 st.plotly_chart(charts.barras(d.set_index("pais")["pct"], height=320,
                                 x_title="País", y_title="% de documentos"), use_container_width=True)
                 tabla(d.rename(columns={"pais": "País", "total": "Documentos", "pct": "%"}))
-            with st.expander("Ver pipeline"):
-                st.json(p1)
 
         # ── P2 — Tipos (Q7): $match + $group + $sort + $limit ──────────────
         with tabs[1]:
             st.subheader("% por tipo de siniestro y país (Q7)")
-            st.caption("Operadores: `$match` + `$group` + `$sort` + `$limit`")
             p2 = [
                 {"$match": {"tipo_accidente": {"$nin": [None, "Sin datos"]}}},
                 {"$group": {"_id": {"pais": "$pais", "tipo": "$tipo_accidente"}, "total": {"$sum": 1}}},
@@ -1306,13 +1480,10 @@ elif pagina == "🗄️ Consulta MongoDB":
                     use_container_width=True)
                 tabla(dd[["tipo", "total", "pct"]].rename(columns={
                     "tipo": "Tipo", "total": "Total", "pct": "% del país"}))
-            with st.expander("Ver pipeline"):
-                st.json(p2)
 
         # ── P3 — Evolución (Q1+Q5): $setWindowFields + $shift (LAG) ────────
         with tabs[2]:
             st.subheader("Evolución anual y variación interanual (Q1 + Q5)")
-            st.caption("Operadores: `$project` + `$group` + `$setWindowFields` + `$shift` + `$cond`")
             p3 = [
                 {"$match": {"fecha": {"$ne": None}}},
                 {"$project": {"anio": {"$year": "$fecha"}, "pais": 1}},
@@ -1344,14 +1515,10 @@ elif pagina == "🗄️ Consulta MongoDB":
                         height=340, x_title="Año", y_title="Variación %"), use_container_width=True)
                 tabla(d.rename(columns={"anio": "Año", "pais": "País", "total": "Total",
                                         "variacion_pct": "Variación %"}))
-            st.caption("Equivalente a `LAG() OVER (PARTITION BY pais ORDER BY anio)` (MongoDB ≥ 5.0).")
-            with st.expander("Ver pipeline ($setWindowFields)"):
-                st.json(p3)
 
         # ── P4 — Horarios (Q3+Q4): $switch + $dayOfWeek ────────────────────
         with tabs[3]:
             st.subheader("Franja horaria por tipo de día (Q3 + Q4)")
-            st.caption("Operadores: `$addFields` + `$substr` + `$dayOfWeek` + `$switch` + `$cond`")
             pais_p4 = st.selectbox("País", PAISES, key="mp4_pais")
             p4 = [
                 {"$match": {"pais": pais_p4, "hora": {"$ne": None, "$regex": r"^\d{1,2}"},
@@ -1378,13 +1545,10 @@ elif pagina == "🗄️ Consulta MongoDB":
                                 y_title="Siniestros"), use_container_width=True)
                 tabla(d.rename(columns={"franja": "Franja", "tipo_dia": "Tipo de día",
                                         "total": "Total"}))
-            with st.expander("Ver pipeline ($switch + operadores de fecha)"):
-                st.json(p4)
 
         # ── P5 — Regiones (Q6): $facet con sub-pipelines paralelos ─────────
         with tabs[4]:
             st.subheader("TOP 10 regiones por volumen y % fatal (Q6)")
-            st.caption("Operadores: `$match` + `$facet` + `$group` + `$cond` + `$map` + `$arrayElemAt`")
             pais_p5 = st.selectbox("País", PAISES, key="mp5_pais")
             p5 = [
                 {"$match": {"pais": pais_p5, "ubicacion.region": {"$ne": None}}},
@@ -1420,14 +1584,10 @@ elif pagina == "🗄️ Consulta MongoDB":
                 tabla(d.rename(columns={"region": "Región", "total": "Total", "fatales": "Fatales",
                     "pct_nacional": "% nacional", "pct_fatal": "% Fatal"}),
                     resaltar="max", col_resaltada="% Fatal")
-            st.caption("`$facet` ejecuta sub-pipelines en paralelo en una sola lectura de la colección.")
-            with st.expander("Ver pipeline ($facet)"):
-                st.json(p5)
 
         # ── P6 — Severidad por tipo (Q2+Q7): $cond ─────────────────────────
         with tabs[5]:
             st.subheader("Severidad por tipo de siniestro (Q2 + Q7)")
-            st.caption("Operadores: `$match` + `$group` + `$cond` + `$project` + `$round`")
             p6 = [
                 {"$match": {"tipo_accidente": {"$nin": [None, "Sin datos"]}, "gravedad": {"$ne": None}}},
                 {"$group": {"_id": {"pais": "$pais", "tipo": "$tipo_accidente"}, "total": {"$sum": 1},
@@ -1452,13 +1612,12 @@ elif pagina == "🗄️ Consulta MongoDB":
                     use_container_width=True)
                 tabla(dd.rename(columns={"pais": "País", "tipo": "Tipo", "total": "Total",
                     "pct_fatal": "% Fatal", "pct_grave": "% Grave"}))
-            with st.expander("Ver pipeline ($cond para conteos condicionales)"):
-                st.json(p6)
 
         # ── P7 — Geoespacial (Q9): $geoNear + anillos + mapa ───────────────
         with tabs[6]:
             st.subheader("Distribución geoespacial cerca de capital (Q9)")
-            st.caption("Operadores: `$geoNear` (índice 2dsphere) + `$bucket` (anillos dinámicos) + `$cond`")
+            st.caption("Siniestros por anillos de distancia alrededor de la capital "
+                       "(índice geoespacial 2dsphere).")
             CIUDADES = {
                 "Montevideo (UY)": (-56.1645, -34.9011),
                 "São Paulo (BR)":  (-46.6333, -23.5505),
@@ -1491,12 +1650,6 @@ elif pagina == "🗄️ Consulta MongoDB":
                     "output": {"total": {"$sum": 1},
                         "fatales": {"$sum": {"$cond": [{"$eq": ["$gravedad", "fatal"]}, 1, 0]}}}}},
             ]
-            st.code(
-                'db.accidentes.aggregate([\n'
-                f'  {{ "$geoNear": {{ "near": {{ "type": "Point", "coordinates": [{lon0}, {lat0}] }},\n'
-                f'      "distanceField": "dist_m", "maxDistance": {radio_km * 1000}, "spherical": true }} }},\n'
-                f'  {{ "$bucket": {{ "groupBy": "$dist_m", "boundaries": {bordes_m} }} }} ])',
-                language="javascript")
             try:
                 with st.spinner(f"Ejecutando $geoNear + $bucket a ≤{radio_km} km de {ciudad}…"):
                     res = list(col.aggregate(p7))
@@ -1569,18 +1722,13 @@ elif pagina == "🗄️ Consulta MongoDB":
                     st.warning("Sin resultados en el radio para esta ciudad. Probá ampliar el "
                                "radio o verificá que el índice 2dsphere esté activo.")
             except Exception as ge:
-                st.warning("`$geoNear` no disponible: falta el índice **2dsphere**. Crear con "
-                           "`db.accidentes.createIndex({'ubicacion.coordenadas': '2dsphere'})`. "
-                           "El resto de los pipelines (P1–P6) operan igual.")
+                st.warning("Consulta geoespacial no disponible: falta el índice **2dsphere** "
+                           "sobre `ubicacion.coordenadas`. El resto de las secciones (P1–P6) "
+                           "funcionan igual.")
                 st.caption(f"Detalle: {type(ge).__name__}")
-            st.caption("`$geoNear` calcula distancias esféricas reales (equivalente SQL: PostGIS).")
-            with st.expander("Ver pipeline ($geoNear + 2dsphere)"):
-                st.json(p7)
 
         st.divider()
         st.warning(NOTA_GEO)
-        st.caption("Todas las consultas se resuelven con el aggregation framework nativo "
-                   "(MongoDB, Inc., 2024), sin extraer datos al cliente.")
 
     except Exception as e:
         st.error("No se pudo consultar MongoDB.")
