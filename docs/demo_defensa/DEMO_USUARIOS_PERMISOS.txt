@@ -1,0 +1,171 @@
+================================================================================
+ DEMO — USUARIOS Y PERMISOS  (~3 min)
+ Ecosistema LIDIA · Siniestros Viales UY/BR/ES · UTEC ITR Norte 2026
+================================================================================
+
+ARQUITECTURA DE USUARIOS (para decir al arrancar)
+--------------------------------------------------
+PostgreSQL tiene 3 ROLES (sin login) que forman una jerarquía de herencia:
+
+    lector  ←  etl_writer  ←  admin_siniestros
+      (SELECT)   (+INSERT/UPDATE/DELETE)   (+ALL en schema)
+
+Sobre esos roles se asientan 3 USUARIOS de aplicación (con login):
+
+    dashboard_user  →  hereda  lector       (Streamlit, 10 conexiones máx)
+    etl_user        →  hereda  etl_writer   (pipeline ETL, 5 conexiones máx)
+    replicator      →  atributo REPLICATION  (WAL streaming, sin acceso al schema)
+
+MongoDB separa igualmente dos usuarios:
+
+    dashboard_mongo  →  rol  read       en siniestros_nosql
+    etl_mongo        →  rol  readWrite  en siniestros_nosql
+
+================================================================================
+ PASO 0 — Funciones de acceso (pegar UNA vez antes de empezar)
+================================================================================
+  cd "C:\Users\Lucas\Desktop\Proyecto Ingenieria de Datos"
+
+  # Atajo para conectar con cualquier usuario de PG
+  function pg { param($u,$p) docker exec -e PGPASSWORD=$p siniestros_postgres psql -U $u -d siniestros_db @args }
+
+  # Atajos por usuario
+  function pg_dash { docker exec -e PGPASSWORD=dash_2026  siniestros_postgres psql -U dashboard_user -d siniestros_db @args }
+  function pg_etl  { docker exec -e PGPASSWORD=etl_2026   siniestros_postgres psql -U etl_user       -d siniestros_db @args }
+
+  function mg_dash { docker exec -i siniestros_mongodb mongosh "mongodb://dashboard_mongo:dash_mongo_2026@localhost:27017/siniestros_nosql?authSource=siniestros_nosql" --quiet @args }
+  function mg_etl  { docker exec -i siniestros_mongodb mongosh "mongodb://etl_mongo:etl_mongo_2026@localhost:27017/siniestros_nosql?authSource=siniestros_nosql"         --quiet @args }
+
+================================================================================
+ POSTGRESQL — BLOQUE 1: dashboard_user  (rol lector → solo SELECT)
+================================================================================
+DECIR: "El dashboard Streamlit conecta con dashboard_user, que solo puede leer.
+Cualquier intento de escritura es rechazado a nivel de permisos de BD."
+
+  # ✅ PUEDE — SELECT en vista materializada
+  pg_dash -c "SELECT pais, COUNT(*) total FROM proyecto.v_accidentes_resumen GROUP BY pais ORDER BY total DESC LIMIT 3;"
+
+  # ✅ PUEDE — leer rechazados y cdc_control (trazabilidad)
+  pg_dash -c "SELECT tabla_destino, modo_carga, estado, registros_nuevos FROM proyecto.cdc_control ORDER BY id_cdc DESC LIMIT 3;"
+
+  # ❌ NO PUEDE — INSERT (permission denied for table accidentes)
+  pg_dash -c "INSERT INTO proyecto.rechazados (motivo_rechazo, datos_raw) VALUES ('test','test');"
+
+  # ❌ NO PUEDE — DELETE
+  pg_dash -c "DELETE FROM proyecto.accidentes WHERE id_accidente = 1;"
+
+  # ❌ NO PUEDE — CREATE TABLE
+  pg_dash -c "CREATE TABLE proyecto.prueba (id INT);"
+
+ESPERADO: SELECT devuelve datos; INSERT/DELETE/CREATE devuelven
+  "ERROR:  permission denied for table ..."
+
+================================================================================
+ POSTGRESQL — BLOQUE 2: etl_user  (rol etl_writer → lectura + escritura)
+================================================================================
+DECIR: "El pipeline ETL conecta con etl_user, que puede leer y escribir datos
+pero NO puede tocar la estructura: no crea ni elimina tablas ni secuencias."
+
+  # ✅ PUEDE — INSERT (clave natural de prueba)
+  pg_etl -c "INSERT INTO proyecto.rechazados (motivo_rechazo, datos_raw) VALUES ('TEST_PERMISOS', 'demo') RETURNING id, motivo_rechazo;"
+
+  # ✅ PUEDE — UPDATE
+  pg_etl -c "UPDATE proyecto.rechazados SET datos_raw = 'demo_ok' WHERE motivo_rechazo = 'TEST_PERMISOS';"
+
+  # ✅ PUEDE — DELETE (limpiar el test)
+  pg_etl -c "DELETE FROM proyecto.rechazados WHERE motivo_rechazo = 'TEST_PERMISOS';"
+
+  # ❌ NO PUEDE — CREATE TABLE (no es admin del schema)
+  pg_etl -c "CREATE TABLE proyecto.prueba (id INT);"
+
+  # ❌ NO PUEDE — DROP TABLE (protege contra borrados accidentales del ETL)
+  pg_etl -c "DROP TABLE proyecto.rechazados;"
+
+ESPERADO: INSERT/UPDATE/DELETE funcionan; CREATE/DROP devuelven
+  "ERROR:  permission denied for schema proyecto"
+
+================================================================================
+ POSTGRESQL — BLOQUE 3: replicator  (solo WAL streaming, sin acceso al schema)
+================================================================================
+DECIR: "El usuario replicator tiene únicamente el atributo REPLICATION: conecta
+para transmitir el WAL al standby. No puede consultar ninguna tabla del negocio."
+
+  # Ver la replicación activa (desde el superusuario)
+  docker exec -e PGPASSWORD=$env:POSTGRES_PASSWORD siniestros_postgres psql -U $env:POSTGRES_USER -d siniestros_db -c "SELECT client_addr, state, sync_state, sent_lsn, replay_lsn FROM pg_stat_replication;"
+
+  # ❌ NO PUEDE — SELECT en el schema (sin GRANT de lector)
+  docker exec -e PGPASSWORD=Repl1c4t0r_2026! siniestros_postgres psql -U replicator -d siniestros_db -c "SELECT COUNT(*) FROM proyecto.accidentes;"
+
+ESPERADO: pg_stat_replication muestra 1 fila con state='streaming';
+  el SELECT de replicator devuelve "ERROR:  permission denied for schema proyecto"
+
+================================================================================
+ MONGODB — BLOQUE 4: dashboard_mongo  (rol read → solo consulta)
+================================================================================
+DECIR: "Mismo principio en MongoDB. El dashboard conecta con un usuario de solo
+lectura; el ETL usa uno con readWrite."
+
+  # ✅ PUEDE — find / aggregate
+  mg_dash --eval "print(db.accidentes.countDocuments({pais:'Uruguay'}));"
+  mg_dash --eval "printjson(db.accidentes.findOne({pais:'Uruguay'},{_id:0,pais:1,gravedad:1,fecha:1}));"
+
+  # ❌ NO PUEDE — insertOne
+  mg_dash --eval "db.accidentes.insertOne({pais:'Uruguay', fecha:new Date(), tipo_accidente:'TEST', gravedad:'leve', ubicacion:{pais:'Uruguay'}});"
+
+  # ❌ NO PUEDE — deleteOne
+  mg_dash --eval "db.accidentes.deleteOne({pais:'Uruguay'});"
+
+ESPERADO: find/count devuelven datos; insert/delete devuelven
+  "MongoServerError: not authorized on siniestros_nosql to execute command..."
+
+================================================================================
+ MONGODB — BLOQUE 5: etl_mongo  (rol readWrite → lectura + escritura)
+================================================================================
+DECIR: "etl_mongo puede insertar y borrar documentos, pero no crear colecciones
+ni crear usuarios: eso es responsabilidad del administrador."
+
+  # ✅ PUEDE — insertOne (documento de prueba)
+  mg_etl --eval "db.accidentes.insertOne({pais:'Uruguay', fecha:new Date(), tipo_accidente:'TEST_PERMISOS', gravedad:'leve', ubicacion:{pais:'Uruguay'}, _test:true}); print('insert ok');"
+
+  # ✅ PUEDE — deleteOne (limpiar)
+  mg_etl --eval "var r=db.accidentes.deleteOne({tipo_accidente:'TEST_PERMISOS'}); print('deleted:', r.deletedCount);"
+
+  # ❌ NO PUEDE — createCollection (requiere dbAdmin)
+  mg_etl --eval "db.createCollection('nueva_col');"
+
+  # ❌ NO PUEDE — createUser (requiere userAdmin)
+  mg_etl --eval "db.createUser({user:'x',pwd:'x',roles:[]});"
+
+ESPERADO: insert/delete funcionan; createCollection/createUser devuelven
+  "MongoServerError: not authorized..."
+
+================================================================================
+ RESUMEN PARA CERRAR (decir de memoria o mostrar esta tabla)
+================================================================================
+
+  POSTGRESQL
+  ┌──────────────────┬────────┬────────┬────────┬───────────────┐
+  │ Usuario          │ SELECT │ INSERT │ DELETE │ CREATE/DROP   │
+  ├──────────────────┼────────┼────────┼────────┼───────────────┤
+  │ dashboard_user   │  ✅    │  ❌    │  ❌    │  ❌           │
+  │ etl_user         │  ✅    │  ✅    │  ✅    │  ❌           │
+  │ replicator       │  ❌*   │  ❌    │  ❌    │  ❌           │
+  └──────────────────┴────────┴────────┴────────┴───────────────┘
+  * replicator: acceso WAL únicamente; no toca ninguna tabla.
+
+  MONGODB
+  ┌──────────────────┬────────┬────────┬────────┬───────────────┐
+  │ Usuario          │ find   │ insert │ delete │ createColl    │
+  ├──────────────────┼────────┼────────┼────────┼───────────────┤
+  │ dashboard_mongo  │  ✅    │  ❌    │  ❌    │  ❌           │
+  │ etl_mongo        │  ✅    │  ✅    │  ✅    │  ❌           │
+  └──────────────────┴────────┴────────┴────────┴───────────────┘
+
+================================================================================
+ PLAN B
+================================================================================
+  * Si psqlc falla -> usar docker exec completo:
+      docker exec -e PGPASSWORD=<pass> siniestros_postgres psql -U <user> -d siniestros_db -c "..."
+  * Si mg_dash / mg_etl falla -> el RS puede estar re-electing (esperar ~10s)
+  * Si el standby no aparece en pg_stat_replication -> docker compose up -d postgres_standby
+================================================================================

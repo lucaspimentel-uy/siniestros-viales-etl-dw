@@ -1,0 +1,104 @@
+================================================================================
+ DEMO EN VIVO — 3 MINUTOS (LOCAL)
+ Ecosistema LIDIA · Siniestros Viales UY/BR/ES · UTEC ITR Norte 2026
+ Lucas Pimentel · Víctor Uría · Boris Furtado
+================================================================================
+
+PREPARACION (30 min antes — NO en vivo)
+  [ ] docker compose up -d          -> stack healthy (docker compose ps)
+  [ ] http://localhost:8501         -> dashboard responde
+  [ ] Abrir "Geográfica" y "MongoDB" 1 min antes para calentar caché
+  [ ] PowerShell con PASO 0 cargado (ver abajo)
+  [ ] Ensayo rápido: python scripts\demo_pipeline.py --limpiar
+
+PASO 0 — Cargar credenciales (UNA vez antes de empezar, no en vivo)
+  cd "C:\Users\Lucas\Desktop\Proyecto Ingenieria de Datos"
+  Get-Content .env, config\.env.local | ForEach-Object {
+    if ($_ -match '^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.+?)\s*$') { Set-Item "env:$($matches[1])" $matches[2] }
+  }
+  function psqlc  { docker exec -e PGPASSWORD=$env:POSTGRES_PASSWORD siniestros_postgres psql -U $env:POSTGRES_USER -d $env:POSTGRES_DB @args }
+  function mongoc { docker exec -i siniestros_mongodb mongosh "mongodb://etl_mongo:etl_mongo_2026@localhost:27017/siniestros_nosql?authSource=siniestros_nosql" --quiet @args }
+
+================================================================================
+ BLOQUE 1 — STACK Y VOLUMEN  [~0:30]
+================================================================================
+DECIR: "9,2 millones de siniestros de Uruguay, Brasil y España en un Data Warehouse
+híbrido SQL+NoSQL, orquestado con Docker: PostgreSQL primary+standby y MongoDB
+en replica set de 3 nodos."
+
+  docker compose ps
+
+  psqlc -c "SELECT u.pais, COUNT(*) total
+            FROM proyecto.accidentes a
+            JOIN proyecto.ubicacion u ON a.id_ubicacion=u.id_ubicacion
+            GROUP BY u.pais ORDER BY total DESC;"
+
+ESPERADO: Brasil 8.371.800 | España 670.418 | Uruguay 224.347 | Total 9.266.565
+NOTA: Brasil representa el 89 % del volumen → todas las comparativas son
+      proporciones intra-país, nunca volúmenes absolutos.
+
+================================================================================
+ BLOQUE 2 — ETL EN VIVO: carga + rechazo + idempotencia  [~1:00]  *** NÚCLEO ***
+================================================================================
+DECIR: "Simulo que UNASEV publica un lote nuevo. El pipeline reproyecta coordenadas
+UTM→WGS84, homologa el vocabulario de gravedad y aplica UPSERT por clave natural
+MD5. Los registros inválidos se desvían a la tabla de rechazos."
+
+  # Primera corrida
+  python scripts\demo_pipeline.py
+
+  # Ver los 3 registros válidos: coordenadas WGS84 + gravedad homologada
+  psqlc -c "SELECT fecha, gravedad, tipo_accidente, ROUND(latitud,4) lat, ROUND(longitud,4) lon
+            FROM proyecto.accidentes WHERE tipo_accidente LIKE '%DEMO DEFENSA%' ORDER BY fecha;"
+
+  # Ver los 2 registros rechazados con motivo
+  psqlc -c "SELECT motivo_rechazo, LEFT(datos_raw,55) dato_crudo
+            FROM proyecto.rechazados WHERE datos_raw LIKE '%DEMO DEFENSA%';"
+
+  # Segunda corrida — idempotente: 0 nuevos, 3 upsertados, total NO cambia
+  python scripts\demo_pipeline.py
+
+ESPERADO:
+  1ª corrida -> 3 válidos cargados + 2 rechazados (fecha inválida / coords inválidas)
+  2ª corrida -> "3 upsertados" — total sigue en 9.266.568, sin duplicados
+
+DECIR CIERRE: "La clave es el UPSERT por clave natural MD5: re-ejecutar el pipeline
+después de un fallo no duplica datos. Eso es idempotencia."
+
+================================================================================
+ BLOQUE 3 — DASHBOARD  [~1:00]
+================================================================================
+DECIR: "Toda la infraestructura se consume en un dashboard Streamlit + Plotly
+con las 10 preguntas analíticas. Lee del DW por vistas materializadas y de
+MongoDB para lo geoespacial."
+
+  docker compose up -d dashboard
+  Start-Process "http://localhost:8501"
+
+RECORRIDO SUGERIDO (mostrar sin detenerse demasiado — 4 pantallas):
+  Resumen    -> KPIs con delta semántico (bajar = verde; subir = rojo)
+  Evolución  -> Q1 series anuales + marca COVID 2020 (Q10)
+  Geográfica -> Q6 mapa de calor departamentos UY (switch 🔥/📍); coropleta ES 52 provincias
+  MongoDB    -> Q9 geoespacial con índice 2dsphere · puntos en Montevideo
+
+DECIR CIERRE: "El mapa geoespacial usa un índice 2dsphere en MongoDB con coordenadas
+GeoJSON [longitud, latitud]: el orden importa y es el diferencial NoSQL del proyecto."
+
+================================================================================
+ LIMPIEZA (después de la defensa)
+================================================================================
+  python scripts\demo_pipeline.py --limpiar
+  # Elimina solo las filas "(DEMO DEFENSA)". Los 9,2 M de producción no se tocan.
+
+  # Para bajar el stack (conserva datos):    docker compose down
+  # NUNCA:  docker compose down -v           (borra los 9,2 M de registros)
+
+================================================================================
+ PLAN B (si algo falla)
+================================================================================
+  * Un servicio no arranca  ->  docker compose up -d <servicio>  y  docker compose ps
+  * mongod del host ocupa el 27017  ->  Stop-Service MongoDB  (Servicios de Windows)
+  * psqlc no responde  ->  usar el docker exec completo del PASO 0 (pide contraseña)
+  * El ETL en vivo falla  ->  saltar directo al Bloque 3 (dashboard); todo está servido ahí
+  * Dashboard lento 1ª carga  ->  ya debería estar caliente si abriste las páginas antes
+================================================================================

@@ -1,0 +1,96 @@
+================================================================================
+ DEMO EN VIVO - SOLO COMANDOS   (UTEC LIDIA - Siniestros Viales UY/BR/ES)
+ Levantar todo (~30s)  +  esencial (~5 min).  Usar PowerShell.
+ Version detallada para practicar: GUION_DEMO_EN_VIVO_5-7min.txt
+================================================================================
+
+# ---- PASO 0: credenciales + atajos (pegar UNA vez al inicio) ----
+cd "C:\Users\Lucas\Desktop\Proyecto Ingenieria de Datos"
+Get-Content .env, config\.env.local | ForEach-Object {
+  if ($_ -match '^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.+?)\s*$') { Set-Item "env:$($matches[1])" $matches[2] }
+}
+function psqlc  { docker exec -e PGPASSWORD=$env:POSTGRES_PASSWORD siniestros_postgres psql -U $env:POSTGRES_USER -d $env:POSTGRES_DB @args }
+function mongoc { docker exec -i siniestros_mongodb mongosh "mongodb://etl_mongo:etl_mongo_2026@localhost:27017/siniestros_nosql?authSource=siniestros_nosql" --quiet @args }
+
+
+# ================================================================
+#  LEVANTAR TODO (~30s)
+# ================================================================
+
+# Levanta PG (primary+standby), MongoDB (replica set) y dashboard
+docker compose up -d
+
+# Verificar que todo quedo Up / healthy
+docker compose ps
+
+
+# ================================================================
+#  ESENCIAL (~5 min)
+# ================================================================
+
+# 1) Conteo por pais en PostgreSQL (9,2 M; Brasil ~89% -> comparar siempre intra-pais)
+psqlc -c "SELECT u.pais, COUNT(*) total FROM proyecto.accidentes a JOIN proyecto.ubicacion u ON a.id_ubicacion=u.id_ubicacion GROUP BY u.pais ORDER BY total DESC;"
+
+# 2) MongoDB: conteo (= PG) + indice 2dsphere (habilita Q9) + replica set (este nodo PRIMARY)
+mongoc --eval "print('docs: '+db.accidentes.countDocuments({})); printjson(db.accidentes.getIndexes().map(i=>i.name)); var h=db.hello(); print('replicaSet: '+h.setName+' | isPrimary: '+h.isWritablePrimary)"
+
+# 3) ETL EN VIVO: codigo real (transform + UPSERT) sobre un dato nuevo crudo
+python scripts\demo_pipeline.py
+
+# 4) Las 3 filas cargadas: coords ya reproyectadas UTM->WGS84 y gravedad homologada
+psqlc -c "SELECT fecha, gravedad, tipo_accidente, ROUND(latitud,4) lat, ROUND(longitud,4) lon FROM proyecto.accidentes WHERE tipo_accidente LIKE '%DEMO DEFENSA%' ORDER BY fecha;"
+
+# 5) Las 2 filas rechazadas por el ETL, con su motivo (no aborta el batch)
+psqlc -c "SELECT motivo_rechazo, LEFT(datos_raw,55) dato_crudo FROM proyecto.rechazados WHERE datos_raw LIKE '%DEMO DEFENSA%';"
+
+# 6) IDEMPOTENCIA: re-ejecutar NO duplica (0 nuevos / 3 modificados; total no cambia)
+python scripts\demo_pipeline.py
+
+# 7) Q1 SQL: evolucion anual de Uruguay + variacion interanual (window function LAG)
+psqlc -c "SELECT u.pais, EXTRACT(YEAR FROM a.fecha)::int anio, COUNT(*) total, COUNT(*) - LAG(COUNT(*)) OVER (PARTITION BY u.pais ORDER BY EXTRACT(YEAR FROM a.fecha)) var_interanual FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion) WHERE u.pais='Uruguay' AND EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2024 GROUP BY u.pais, anio ORDER BY anio;"
+
+# 8) Q9 NoSQL: geoespacial con indice 2dsphere (a<5km de Montevideo + 3 mas cercanos)
+$js = @'
+var mvd = [-56.1645, -34.9011];   // [lng, lat] Montevideo
+print("dentro de 5km de Montevideo: " +
+  db.accidentes.countDocuments({"ubicacion.coordenadas": {$geoWithin: {$centerSphere: [mvd, 5/6378.1]}}}));
+printjson(db.accidentes.aggregate([
+  {$geoNear: {near: {type:"Point", coordinates: mvd}, distanceField:"dist_m", maxDistance: 2000, spherical: true}},
+  {$project: {_id:0, pais:1, gravedad:1, dist_m:{$round:["$dist_m",0]}}},
+  {$limit: 3}
+]).toArray());
+'@
+$js | mongoc
+
+# 9) Dashboard (cierre): abrir las 10 preguntas servidas
+docker compose up -d dashboard
+Start-Process "http://localhost:8501"
+
+
+# ================================================================
+#  EXTRA (si sobra tiempo, hacia los 7 min)
+# ================================================================
+
+# Optimizacion: predicado NO sargable (EXTRACT) -> lee de mas, ~12,7 s
+psqlc -c "SET max_parallel_workers_per_gather=0; EXPLAIN (ANALYZE) SELECT u.pais, COUNT(*) FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion) WHERE EXTRACT(YEAR FROM a.fecha) BETWEEN 2020 AND 2024 GROUP BY u.pais;"
+
+# Optimizacion: predicado SARGABLE (rango) + indice parcial covering -> Heap Fetches 0, ~4,3 s (~3x)
+psqlc -c "SET max_parallel_workers_per_gather=0; EXPLAIN (ANALYZE, BUFFERS) SELECT u.pais, COUNT(*) FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion) WHERE a.fecha >= DATE '2020-01-01' AND a.fecha < DATE '2025-01-01' GROUP BY u.pais;"
+
+# Replicacion PostgreSQL: conexion de streaming activa (1 fila state='streaming')
+psqlc -c "SELECT client_addr, state, sync_state FROM pg_stat_replication;"
+
+# Replica set MongoDB: roles de los 3 nodos (PRIMARY / SECONDARY / ARBITER)
+docker exec siniestros_mongodb mongosh -u mongo_admin -p mongo_pass_2026 --authenticationDatabase admin --quiet --eval "rs.status().members.forEach(m=>print(m.name+'  ->  '+m.stateStr))"
+
+
+# ================================================================
+#  LIMPIEZA (al terminar - deja la BD como estaba)
+# ================================================================
+
+# Borra SOLO las filas "(DEMO DEFENSA)"; NO toca los 9,2 M de produccion
+python scripts\demo_pipeline.py --limpiar
+
+# Apagar el stack (CONSERVA los datos).  NUNCA usar  down -v
+# docker compose down
+================================================================================

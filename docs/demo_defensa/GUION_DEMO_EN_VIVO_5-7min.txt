@@ -1,0 +1,228 @@
+================================================================================
+ DEFENSA LIDIA - GUION DE DEMOSTRACION EN VIVO  (VERSION DETALLADA - PARA PRACTICAR)
+ Ecosistema de Datos Siniestros Viales UY/BR/ES - UTEC ITR Norte 2026
+ Lucas Pimentel - Victor Uria - Boris Furtado
+ -> Para el dia de la defensa usar la version corta:  DEMO_VIVO_COMANDOS.txt
+================================================================================
+
+COMO USAR ESTE ARCHIVO
+----------------------
+- Cada BLOQUE = una idea. Tiene: tiempo objetivo, una frase de lo que decis,
+  los comandos (copy/paste) con un # comentario breve, y el resultado esperado.
+- Los comentarios son cortos a proposito: vos los explicas en voz con mas detalle.
+- USAR POWERSHELL (no cmd.exe). Si el prompt es  C:\...>  escribi:  powershell <Enter>
+- Hace PASO 0 una sola vez al inicio (evita tipear la contrasena en cada comando).
+
+PLAN DE TIEMPO (elegir segun el reloj)
+--------------------------------------
+  CORE 5 min  -> Bloques 1, 2, 3, 6     (verificacion + ETL en vivo + consultas + dashboard)
+  FULL 7 min  -> agregar Bloques 4 y 5  (optimizacion + replicacion/failover)
+
+CHECKLIST 30 MIN ANTES (con todo conectado)
+-------------------------------------------
+  [ ] Docker Desktop con engine corriendo      -> docker info
+  [ ] mongod NATIVO del host APAGADO (libera 27017) -> Get-Process mongod
+  [ ] Stack arriba y healthy                    -> docker compose ps
+  [ ] Dashboard responde                        -> http://localhost:8501
+  [ ] ENSAYO: correr Bloque 2 entero y luego  python scripts\demo_pipeline.py --limpiar
+  [ ] Abrir las paginas pesadas del dashboard (MongoDB, Geografica) 1 min antes
+      para que el cache este caliente.
+
+REGLAS DE ORO
+-------------
+  * NO correr la carga completa en vivo (~75 min). El ETL en vivo es el mini-pipeline.
+  * Para CDC NO correr  python etl\cdc\cdc.py  en vivo: re-ejecuta el extract+transform
+    completo de los 3 paises (lento, necesita los raw). El CDC ya queda demostrado por
+    demo_pipeline.py (registra una corrida en cdc_control) y por tests\test_cdc.py.
+    (El viejo "esquema no coincide -> falla" YA esta arreglado en el codigo: commit 40c84f7.)
+  * Todo lo que escribe lleva el marcador "(DEMO DEFENSA)" y se limpia al final.
+    NO se tocan los 9,2 M de produccion.
+  * Si algo se cuelga -> ver  PLAN B  al final de este archivo.
+
+================================================================================
+ PASO 0 - PREPARAR LA SESION (pegar UNA vez; evita tipear contrasenas)
+================================================================================
+  cd "C:\Users\Lucas\Desktop\Proyecto Ingenieria de Datos"
+
+  # Carga credenciales del .env a variables de entorno y define 2 atajos: psqlc / mongoc
+  Get-Content .env, config\.env.local | ForEach-Object {
+    if ($_ -match '^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.+?)\s*$') { Set-Item "env:$($matches[1])" $matches[2] }
+  }
+  function psqlc  { docker exec -e PGPASSWORD=$env:POSTGRES_PASSWORD siniestros_postgres psql -U $env:POSTGRES_USER -d $env:POSTGRES_DB @args }
+  function mongoc { docker exec -i siniestros_mongodb mongosh "mongodb://etl_mongo:etl_mongo_2026@localhost:27017/siniestros_nosql?authSource=siniestros_nosql" --quiet @args }
+
+  # Si PASO 0 fallara, en cada bloque reemplaza  psqlc  por:
+  #   docker exec -it siniestros_postgres psql -U siniestros_user -d siniestros_db
+  #   (te pedira la contrasena de POSTGRES_USER, esta en .env - no leerla en voz alta)
+
+================================================================================
+ BLOQUE 1 - VERIFICACION RAPIDA  (~0:45)
+================================================================================
+DECIR: "Todo el ecosistema esta orquestado con Docker: PostgreSQL (primary +
+standby), MongoDB en replica set y el dashboard. Arranco mostrando el estado:
+9,2 millones de siniestros de los tres paises en el DW y su espejo en MongoDB."
+
+  # 1) Servicios arriba (todos Up / healthy)
+  docker compose ps
+
+  # 2) Conteo por pais en PostgreSQL (Brasil ~89% -> comparativas siempre intra-pais)
+  psqlc -c "SELECT u.pais, COUNT(*) total FROM proyecto.accidentes a JOIN proyecto.ubicacion u ON a.id_ubicacion=u.id_ubicacion GROUP BY u.pais ORDER BY total DESC;"
+
+  # 3) Totales del modelo + las 3 fuentes (UNASEV / RENAEST / DGT)
+  psqlc -c "SELECT (SELECT COUNT(*) FROM proyecto.accidentes) accidentes, (SELECT COUNT(*) FROM proyecto.indicador_who) who, (SELECT COUNT(*) FROM proyecto.fuente_dato) fuentes;"
+
+  # 4) MongoDB: conteo + indices (2dsphere presente -> Q9 operativo) + replica set
+  mongoc --eval "print('docs: '+db.accidentes.countDocuments({})); printjson(db.accidentes.getIndexes().map(i=>i.name)); var h=db.hello(); print('replicaSet: '+h.setName+' | isPrimary: '+h.isWritablePrimary)"
+
+ESPERADO: Brasil 8.371.800 | Espana 670.418 | Uruguay 224.347 ;  accidentes 9.266.565,
+who 69, fuentes 3 ;  Mongo docs 9.266.565 (= PG: Espana ya recargada en Mongo),
+indice ubicacion.coordenadas_2dsphere, replicaSet siniestros-rs, isPrimary true.
+(NOTA: rs.status() da "not authorized" con el usuario etl_mongo -> por eso usamos
+db.hello(); los roles de los 3 nodos se ven con el usuario admin en el Bloque 5.)
+
+================================================================================
+ BLOQUE 2 - ETL EN VIVO: dato nuevo + rechazo + idempotencia  (~2:00)  *** EL NUCLEO ***
+================================================================================
+DECIR: "Simulo que UNASEV publica registros nuevos. Corro el MISMO codigo del ETL
+(transformar_uruguay + cargar_pais con UPSERT por clave natural) sobre un CSV
+diminuto: reproyecta coordenadas UTM->WGS84, homologa la gravedad, carga lo valido
+y desvia lo invalido a la tabla de rechazos. No es una simulacion: son las funciones
+reales del proyecto."
+
+  # 1) (Opcional) mostrar el dato crudo: 5 filas, formato UNASEV (3 validas + 2 malas)
+  Get-Content docs\demo_defensa\datasets\demo_uy_nuevos.csv
+
+  # 2) Primera corrida del mini-ETL real (extract -> transform -> load)
+  python scripts\demo_pipeline.py
+
+  # 3) Ver las 3 filas cargadas con coordenadas YA reproyectadas a WGS84 y gravedad homologada
+  psqlc -c "SELECT fecha, gravedad, tipo_accidente, ROUND(latitud,4) lat, ROUND(longitud,4) lon FROM proyecto.accidentes WHERE tipo_accidente LIKE '%DEMO DEFENSA%' ORDER BY fecha;"
+
+  # 4) Ver las 2 filas RECHAZADAS con su motivo (fecha invalida / coords invalidas)
+  psqlc -c "SELECT motivo_rechazo, LEFT(datos_raw,55) dato_crudo FROM proyecto.rechazados WHERE datos_raw LIKE '%DEMO DEFENSA%';"
+
+  # 5) IDEMPOTENCIA: corro lo mismo otra vez -> NO duplica (0 nuevos / 3 modificados)
+  python scripts\demo_pipeline.py
+
+ESPERADO:
+  1a corrida -> TRANSFORM: 3 validos | 2 rechazados ; LOAD: +3 ; Total 9.266.565 -> 9.266.568
+     (gravedad cruda FATAL/LEVE/GRAVE quedo en minusculas {fatal,grave,leve,solo_danos})
+  rechazos   -> "Fecha invalida" y "Coordenadas invalidas" con el dato crudo
+  2a corrida -> 3 upsertados (0 nuevos / 3 modificados) ; Total NO cambia = idempotente
+
+DECIR (cierre del bloque): "La clave es el UPSERT por clave natural MD5: re-ejecutar
+no duplica. Eso hace el pipeline seguro de reintentar tras un fallo, sin borrar+recargar."
+
+  # (la garantia fisica, si la piden):
+  #   psqlc -c "\d proyecto.accidentes"   -> uq_accidentes_clave UNIQUE (clave_natural)
+
+================================================================================
+ BLOQUE 3 - CONSULTAS ANALITICAS: Q1 (SQL) + Q9 (NoSQL geoespacial)  (~1:30)
+================================================================================
+DECIR: "Las 10 preguntas estan servidas en el dashboard. Aca muestro el SQL crudo
+de una (window function) y una consulta geoespacial en MongoDB que el modelo
+relacional no resuelve con eficiencia."
+
+  # Q1 - Evolucion anual de Uruguay + variacion interanual (window function LAG)
+  psqlc -c "SELECT u.pais, EXTRACT(YEAR FROM a.fecha)::int anio, COUNT(*) total, COUNT(*) - LAG(COUNT(*)) OVER (PARTITION BY u.pais ORDER BY EXTRACT(YEAR FROM a.fecha)) var_interanual FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion) WHERE u.pais='Uruguay' AND EXTRACT(YEAR FROM a.fecha) BETWEEN 2018 AND 2024 GROUP BY u.pais, anio ORDER BY anio;"
+
+  # Q9 - Geoespacial en MongoDB con indice 2dsphere (coordenadas GeoJSON [lng, lat])
+  #      a) cuantos accidentes a < 5 km del centro de Montevideo
+  #      b) los 3 mas cercanos a < 2 km (geoNear usa el indice)
+  $js = @'
+  var mvd = [-56.1645, -34.9011];   // [lng, lat] Montevideo
+  print("dentro de 5km de Montevideo: " +
+    db.accidentes.countDocuments({"ubicacion.coordenadas": {$geoWithin: {$centerSphere: [mvd, 5/6378.1]}}}));
+  printjson(db.accidentes.aggregate([
+    {$geoNear: {near: {type:"Point", coordinates: mvd}, distanceField:"dist_m", maxDistance: 2000, spherical: true}},
+    {$project: {_id:0, pais:1, gravedad:1, dist_m:{$round:["$dist_m",0]}}},
+    {$limit: 3}
+  ]).toArray());
+  '@
+  $js | mongoc
+
+ESPERADO:
+  Q1 -> serie 2018-2024 de Uruguay con la columna var_interanual (sube/baja por anio).
+  Q9 -> "dentro de 5km de Montevideo: 29299" + 3 documentos con su distancia en metros.
+
+DECIR: "El orden [longitud, latitud] es obligatorio para el indice 2dsphere; al reves
+rompe la consulta espacial. Esto es el diferencial NoSQL del proyecto (Q9)."
+
+================================================================================
+ BLOQUE 4 - OPTIMIZACION: EXPLAIN antes/despues  (~1:00)   [OPCIONAL - solo si hay tiempo]
+================================================================================
+DECIR: "Un filtro EXTRACT(YEAR FROM fecha) no es sargable: el planner lee de mas y
+descarta. Reescrito como rango de fechas se vuelve condicion de acceso y usa un indice
+PARCIAL COVERING. Resultado: Index Only Scan, Heap Fetches 0 y ~3x menos tiempo."
+
+  # ANTES - predicado NO sargable (EXTRACT) -> Rows Removed by Filter alto, ~12,7 s
+  psqlc -c "SET max_parallel_workers_per_gather=0; EXPLAIN (ANALYZE) SELECT u.pais, COUNT(*) FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion) WHERE EXTRACT(YEAR FROM a.fecha) BETWEEN 2020 AND 2024 GROUP BY u.pais;"
+
+  # DESPUES - predicado SARGABLE (rango) + indice parcial covering -> Heap Fetches 0, ~4,3 s
+  psqlc -c "SET max_parallel_workers_per_gather=0; EXPLAIN (ANALYZE, BUFFERS) SELECT u.pais, COUNT(*) FROM proyecto.accidentes a JOIN proyecto.ubicacion u USING (id_ubicacion) WHERE a.fecha >= DATE '2020-01-01' AND a.fecha < DATE '2025-01-01' GROUP BY u.pais;"
+
+ESPERADO: ANTES "Rows Removed by Filter: ~3,2 M" y Execution ~12.700 ms ; DESPUES
+"Heap Fetches: 0", sin Filter, Execution ~4.300 ms (~3x). Indice: idx_accidentes_fecha_covid.
+
+================================================================================
+ BLOQUE 5 - REPLICACION / FAILOVER  (~0:45)   [OPCIONAL - solo si hay tiempo]
+================================================================================
+DECIR: "Alta disponibilidad: PostgreSQL replica por WAL streaming a un standby de
+solo lectura; MongoDB es un replica set de 3 nodos con failover automatico por quorum."
+
+  # PostgreSQL: ver la replicacion activa (1 fila state='streaming')
+  psqlc -c "SELECT client_addr, state, sync_state FROM pg_stat_replication;"
+
+  # MongoDB: roles de los 3 nodos (PRIMARY / SECONDARY / ARBITER)
+  docker exec siniestros_mongodb mongosh -u mongo_admin -p mongo_pass_2026 --authenticationDatabase admin --quiet --eval "rs.status().members.forEach(m=>print(m.name+'  ->  '+m.stateStr))"
+
+  # (Opcional espectacular) FAILOVER en vivo: forzar baja del primario y ver la eleccion
+  #   docker exec siniestros_mongodb mongosh -u mongo_admin -p mongo_pass_2026 --authenticationDatabase admin --quiet --eval "rs.stepDown(60)"
+  #   ...esperar ~5-10 s y re-consultar roles desde mongodb2 (paso a PRIMARY).
+
+ESPERADO: pg_stat_replication 1 fila streaming ; Mongo: mongodb=PRIMARY,
+mongodb2=SECONDARY, mongodb3=ARBITER.
+
+================================================================================
+ BLOQUE 6 - DASHBOARD (cierre)  (~1:00)
+================================================================================
+DECIR: "Toda la infraestructura se sirve en un dashboard Streamlit + Plotly: las 10
+preguntas, indicadores OMS y un panel de calidad. Lee del DW por vistas materializadas
+y de MongoDB para lo geoespacial."
+
+  # Asegurar contenedor arriba y abrir
+  docker compose up -d dashboard
+  Start-Process "http://localhost:8501"
+
+RECORRIDO SUGERIDO (navbar superior, elegir 3-4):
+  Resumen     -> KPIs con delta semantico (bajar siniestralidad = verde).
+  Evolucion   -> Q1 series anuales + linea de COVID 2020.
+  Gravedad    -> Q2 distribucion 100% intra-pais (comparable pese a Brasil 89%).
+  Geografica  -> Q6 mapa de calor por region (switch calor/puntos en UY y BR).
+  MongoDB     -> Q9 geoespacial 2dsphere (mapa).
+  COVID       -> Q10 indice vs baseline 2018-2019.
+
+NOTA: si queres ver los mapas de calor mas recientes, el contenedor debe tener la
+imagen reconstruida (docker compose build dashboard). Si la version actual ya sirve,
+no toques nada.
+
+================================================================================
+ LIMPIEZA (correr al terminar - deja la BD como estaba)
+================================================================================
+  python scripts\demo_pipeline.py --limpiar
+  # borra SOLO las filas "(DEMO DEFENSA)" en accidentes/rechazados/cdc_control.
+
+  # Apagar el stack al final (CONSERVA los datos):  docker compose down
+  # NUNCA  docker compose down -v   (borra los volumenes y los 9,2 M registros)
+
+================================================================================
+ PLAN B / TROUBLESHOOTING (rapido)
+================================================================================
+  * mongod del host ocupa el 27017 -> Get-Process mongod ; Stop-Service MongoDB
+    (o detener el servicio desde Servicios de Windows) y re-levantar mongodb.
+  * Un servicio no esta healthy -> docker compose up -d <servicio> ; docker compose ps
+  * El dashboard tarda la 1a carga (consultas frias) -> abrir la pagina 1 min antes.
+  * Si psqlc no anda -> usar el docker exec completo del PASO 0 (pide contrasena).
+  * Si un comando en vivo falla -> seguir con el dashboard (Bloque 6); la historia
+    completa esta servida ahi.
+================================================================================

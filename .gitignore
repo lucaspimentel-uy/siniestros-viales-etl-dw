@@ -1,7 +1,6 @@
 # Archivos internos del asistente / gestión del proyecto
+# CLAUDE.md y handoff.md SÍ se versionan (documentan decisiones del proyecto)
 .claude/
-CLAUDE.md
-handoff.md
 PLAN_CLAUDE_CODE_EC3*
 
 # Secretos — NUNCA subir al repositorio
@@ -31,10 +30,6 @@ backups/
 *.dump
 *.gz
 *.archive
- 
-# Claude Code / tooling local 
-.claude/ 
-*.local.json 
 
 # Claude Code / tooling local
 .claude/

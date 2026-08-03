@@ -17,10 +17,14 @@ diferenciada: UNASEV/RENAEST por fecha+hora, DGT por hash MD5 de fila."
 ------------------------------------------------------------------------
 IMPORTANTE - NO usar  python etl\cdc\cdc.py  EN LA DEMO
 ------------------------------------------------------------------------
-Ese script crea/usa una version VIEJA de cdc_control (columnas pais/ultima_fecha)
-que NO coincide con el esquema desplegado por sql\init.sql
-(tabla_destino/ultima_carga/registros_nuevos/modo_carga/estado) y por lo tanto
-FALLA contra la BD real. Para demostrar CDC usar la OPCION A (tests) o la B (SQL).
+ACLARACION (actualizado): el viejo bug de "esquema no coincide" YA esta arreglado
+(commit 40c84f7): hoy cdc.py usa el MISMO esquema que sql\init.sql
+(tabla_destino/ultima_carga/registros_nuevos/registros_modificados/modo_carga/estado)
+y deriva el high-water-mark de MAX(fecha) en proyecto.accidentes.
+Aun asi NO conviene correrlo en vivo: su bloque __main__ re-ejecuta el extract+transform
+COMPLETO de los 3 paises (lento y necesita los raw). Para demostrar CDC usar la
+OPCION A (tests) o la B (SQL), o alcanza con demo_pipeline.py (registra una corrida
+incremental en cdc_control).
 
 ================================================================================
  OPCION A (RECOMENDADA) - Suite de tests CDC (rapida, con ROLLBACK)

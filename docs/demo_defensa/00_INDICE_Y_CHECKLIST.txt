@@ -48,7 +48,7 @@ DATOS CLAVE (verificado 2026-06-23, entorno LOCAL)
 --------------------------------------------------
   PostgreSQL  : 9.266.565 accidentes  (BR 8.371.800 | ES 670.418 | UY 224.347)
                 (el SERVIDOR del profe tiene el total completo 9.266.912; UY local -347)
-  MongoDB     : 8.779.385 documentos  (indice 2dsphere presente -> Q9 operativo)
+  MongoDB     : 9.266.565 documentos  (= PG; indice 2dsphere presente -> Q9 operativo)
   WHO/alcohol : 69 filas (UY/BR/ES, 2000-2022)
   Puertos     : PostgreSQL 5432 | MongoDB 27017 | Dashboard 8501 | Standby PG 5443
   Credenciales: estan en  .env  y  config\.env.local  (NO en git). NO leerlas en voz alta.

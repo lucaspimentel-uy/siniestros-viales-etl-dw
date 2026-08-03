@@ -51,13 +51,15 @@ RESULTADO ESPERADO (LOCAL, verificado 2026-06-23)
 
 PASO 3 - Conteos e indices en MongoDB
 -------------------------------------
-  docker exec siniestros_mongodb mongosh "mongodb://etl_mongo:etl_mongo_2026@localhost:27017/siniestros_nosql?authSource=siniestros_nosql" --quiet --eval "print('docs: ' + db.accidentes.countDocuments({})); printjson(db.accidentes.getIndexes().map(i=>i.name)); print('estado RS (1=PRIMARY): ' + rs.status().myState)"
+  docker exec siniestros_mongodb mongosh "mongodb://etl_mongo:etl_mongo_2026@localhost:27017/siniestros_nosql?authSource=siniestros_nosql" --quiet --eval "print('docs: ' + db.accidentes.countDocuments({})); printjson(db.accidentes.getIndexes().map(i=>i.name)); var h=db.hello(); print('replicaSet: '+h.setName+' | isPrimary: '+h.isWritablePrimary)"
 
 RESULTADO ESPERADO
-  docs: 8779385
+  docs: 9266565   (= PostgreSQL; Espana ya recargada en Mongo)
   indices: _id_, ix_clave_natural, ubicacion.coordenadas_2dsphere, pais_1_fecha_1,
-           gravedad_1, tipo_accidente_1
-  estado RS (1=PRIMARY): 1
+           gravedad_1, tipo_accidente_1, pais_1, fecha_1
+  replicaSet: siniestros-rs | isPrimary: true
+  (NOTA: usamos db.hello() y NO rs.status(): este ultimo da "not authorized" con el
+   usuario etl_mongo. Para ver los 3 roles del set, usar el usuario admin -> pestana 10.)
 
 PASO 4 - Dashboard
 ------------------
@@ -65,8 +67,8 @@ PASO 4 - Dashboard
 
 NOTAS PARA RESPONDER PREGUNTAS
 ------------------------------
-  * PG (9,26 M) > Mongo (8,78 M): diferencia conocida de cobertura de la carga LOCAL;
-    en el servidor ambos motores tienen el total. Mostrar como honestidad metodologica.
+  * PG y Mongo coinciden (9.266.565 c/u): Espana fue recargada en Mongo (scripts\
+    recarga_es_mongo.py). Antes habia una brecha LOCAL (Mongo 8,78 M) ya resuelta.
   * Brasil concentra ~89 % -> todas las comparativas son intra-pais (proporciones),
     nunca volumenes absolutos agregados.
 ================================================================================
